@@ -1,17 +1,19 @@
 import { Resource, type RequestOptions } from '../core/http-client.js';
 import type {
   BalanceResponse,
+  BulkTransferParams,
+  BulkTransferResponse,
   DepositsParams,
   DepositsResponse,
   GenerateAddressParams,
   GenerateAddressResponse,
+  ListWalletsParams,
   TransactionHistoryParams,
   TransactionsResponse,
   TransferParams,
   TransferResponse,
   WalletSummariesParams,
   WalletSummariesResponse,
-  WalletListType,
   WalletTransactionsParams,
   WalletsResponse,
 } from '../types/index.js';
@@ -32,6 +34,8 @@ import {
 
 const WALLET_TYPES = ['spot', 'margin'] as const;
 const WALLET_LIST_TYPES = ['spot', 'margin', 'credit', 'debit'] as const;
+/** Maximum number of currencies in one bulk transfer. */
+const BULK_TRANSFER_MAX = 20;
 const ADDRESS_TYPES = ['default', 'legacy'] as const;
 
 /** Unix seconds from a number, `Date` or ISO date-time string. */
@@ -43,17 +47,29 @@ function toTimestamp(value: number | Date | string, param: string): number {
 /** Wallets, balances, transactions, deposits and spot ⇄ margin transfers. */
 export class WalletsResource extends Resource {
   /**
-   * Full wallet list with balances (`POST /users/wallets/list`). `type` defaults to `spot`.
-   * Rate limit: 20/min — prefer {@link WalletsResource.getSummaries} for polling. API keys need
+   * Full wallet list with balances (`POST /users/wallets/list`). `type` defaults to `spot`; spot
+   * wallets include their deposit addresses unless `includeDepositAddresses` is `false`. Rate limit: 20/min — prefer {@link WalletsResource.getSummaries} for polling. API keys need
    * the `READ` permission.
    */
-  list(params: { type?: WalletListType } = {}, options?: RequestOptions): Promise<WalletsResponse> {
-    if (params.type !== undefined) assertOneOf(params.type, 'type', WALLET_LIST_TYPES);
+  list(params: ListWalletsParams = {}, options?: RequestOptions): Promise<WalletsResponse> {
+    const body: Record<string, unknown> = {};
+    if (params.type !== undefined) {
+      assertOneOf(params.type, 'type', WALLET_LIST_TYPES);
+      body.type = params.type;
+    }
+    if (params.includeDepositAddresses !== undefined) {
+      ensure(
+        typeof params.includeDepositAddresses === 'boolean',
+        'includeDepositAddresses',
+        'must be a boolean',
+      );
+      body.includeDepositAddresses = params.includeDepositAddresses;
+    }
     return this.request(
       {
         method: 'POST',
         path: '/users/wallets/list',
-        ...(params.type !== undefined && { body: { type: params.type } }),
+        ...(Object.keys(body).length > 0 && { body }),
         idempotent: true,
       },
       options,
@@ -220,7 +236,7 @@ export class WalletsResource extends Resource {
 
   /**
    * Moves funds between the spot and margin wallets (`POST /wallets/transfer`). Rate limit: 10/min.
-   * Token only — the API reference does not list API-key support for this endpoint.
+   * API keys need the `WALLET_TRANSFER` permission.
    *
    * @example
    * await client.wallets.transfer({ currency: 'usdt', amount: '100', src: 'spot', dst: 'margin' });
@@ -240,6 +256,52 @@ export class WalletsResource extends Resource {
           src: params.src,
           dst: params.dst,
         },
+      },
+      options,
+    );
+  }
+
+  /**
+   * Moves up to 20 currencies between the spot and margin wallets in one request
+   * (`POST /wallets/bulk-transfer`). All or nothing: if one transfer fails, none is applied.
+   * Rate limit: 10/min. API keys need the `WALLET_TRANSFER` permission.
+   *
+   * @example
+   * await client.wallets.bulkTransfer({
+   *   src: 'spot', dst: 'margin',
+   *   transfers: [{ currency: 'usdt', amount: '10.4' }, { currency: 'rls', amount: '1234' }],
+   * });
+   */
+  bulkTransfer(
+    params: BulkTransferParams,
+    options?: RequestOptions,
+  ): Promise<BulkTransferResponse> {
+    assertOneOf(params.src, 'src', WALLET_TYPES);
+    assertOneOf(params.dst, 'dst', WALLET_TYPES);
+    ensure(params.src !== params.dst, 'dst', 'must differ from "src"');
+    const count = Array.isArray(params.transfers) ? params.transfers.length : 0;
+    ensure(
+      count >= 1 && count <= BULK_TRANSFER_MAX,
+      'transfers',
+      `must contain between 1 and ${BULK_TRANSFER_MAX} transfers`,
+    );
+    const seen = new Set<string>();
+    const transfers = params.transfers.map((transfer, i) => {
+      assertNonEmptyString(transfer.currency, `transfers[${i}].currency`);
+      const currency = transfer.currency.toLowerCase();
+      // The API would silently apply only the last amount of a repeated currency.
+      ensure(!seen.has(currency), `transfers[${i}].currency`, `"${currency}" is repeated`);
+      seen.add(currency);
+      return {
+        currency,
+        amount: toPositiveMonetaryString(transfer.amount, `transfers[${i}].amount`),
+      };
+    });
+    return this.request(
+      {
+        method: 'POST',
+        path: '/wallets/bulk-transfer',
+        body: { srcType: params.src, dstType: params.dst, transfers },
       },
       options,
     );

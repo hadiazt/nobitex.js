@@ -67,13 +67,10 @@ CommonJS works too: `const { NobitexClient } = require('nobitex.js');`
 Public endpoints (market data, system options) need no credentials. For everything else, use an **API key** (recommended, and required for bots) or a token.
 
 > [!IMPORTANT]
-> **Nobitex is disabling bot login (announced 2026-11-08).** The captcha-less login that
-> exchanges a username, password and 2FA code for a token (`POST /auth/login/` with
-> `captcha: "api"`, i.e. `client.auth.login()`) is being turned off. Requests authenticated with
-> tokens obtained that way will be rejected. Switch to an API key: create one in the Nobitex
-> panel and pass `apiKey: { key, privateKey }`. The SDK signs every request with the
-> `Nobitex-Key`, `Nobitex-Signature` and `Nobitex-Timestamp` headers. Replacing the token with
-> the key alone is not enough: each request must be signed. See the
+> **Nobitex removed the bot login in November 2026.** Logging in with a username, password and 2FA
+> code but no captcha (`captcha: "api"`) no longer works, so bots need an API key: create one in
+> the Nobitex panel and pass `apiKey: { key, privateKey }`. The SDK signs every request with it.
+> Passing the key as a token does not work. See the
 > [official API-key guide](https://apidocs.nobitex.ir/api_key/api-key-guide).
 
 ### Environment variables (recommended)
@@ -97,15 +94,16 @@ const client = NobitexClient.fromEnv(); // reads process.env
 
 Create a key in the Nobitex panel. Each key is scoped by permissions, can be restricted to up to 15 IP addresses, and can have an expiry date. The permissions are:
 
-| Permission     | Grants                                                                |
-| -------------- | --------------------------------------------------------------------- |
-| `READ`         | Profile, limits, orders, trades, wallets, withdrawals, portfolio data |
-| `TRADE`        | Spot and margin orders, closing positions, collateral changes         |
-| `WITHDRAW`     | Crypto and rial withdrawals, emergency cancel                         |
-| `DEPOSIT`      | Deposit addresses                                                     |
-| `ADDRESS_BOOK` | Address-book entries and whitelist mode                               |
-| `OTP`          | One-time code requests (address book, anti-phishing)                  |
-| `VIP_CREDIT`   | VIP credit                                                            |
+| Permission        | Grants                                                                    |
+| ----------------- | ------------------------------------------------------------------------- |
+| `READ`            | Profile, limits, orders, trades, wallets, withdrawals, portfolio data     |
+| `TRADE`           | Spot and margin orders, closing positions, collateral changes             |
+| `WITHDRAW`        | Crypto and rial withdrawals, sending internal transfers, emergency cancel |
+| `DEPOSIT`         | Deposit addresses, receiving internal transfers                           |
+| `ADDRESS_BOOK`    | Address-book entries and whitelist mode                                   |
+| `OTP`             | One-time code requests (address book, anti-phishing)                      |
+| `VIP_CREDIT`      | VIP credit                                                                |
+| `WALLET_TRANSFER` | Transfers between your own spot and margin wallets                        |
 
 The SDK signs requests automatically, as described in the official guide:
 `Nobitex-Signature = base64url(Ed25519(timestamp + METHOD + path_with_query + raw_body))`. `Nobitex-Timestamp` is Unix seconds, and in production it must be within 30 seconds of the server clock, so keep the host clock synchronised (NTP).
@@ -124,7 +122,7 @@ const client = new NobitexClient({
 });
 ```
 
-A few endpoints are documented as **token only**: bank cards and accounts, wallet transfers, referral, login history, anti-phishing, address validation, and API-key management. The public endpoints `margin.getMarkets()` and `margin.getLiquidityPools()` return personalised data only with a token, so API-key clients call them anonymously.
+A few endpoints are documented as **token only**: bank cards and accounts, account restrictions, referral, login history, anti-phishing, address validation, and API-key management. The public endpoints `margin.getMarkets()` and `margin.getLiquidityPools()` return personalised data only with a token, so API-key clients call them anonymously.
 
 ### Token
 
@@ -134,7 +132,7 @@ A token copied from **Profile → Settings** in the [Nobitex panel](https://nobi
 const client = new NobitexClient({ token: process.env.NOBITEX_TOKEN });
 ```
 
-`client.auth.login()` is **deprecated** (see the notice above) and emits a one-time `DeprecationWarning`.
+`client.auth.login()` is **deprecated**: it needs the answer of a solved captcha (see the notice above), and emits a one-time `DeprecationWarning`.
 
 ### Testnet
 
@@ -249,6 +247,32 @@ await client.orders.cancel(replacement.id);
 await client.orders.cancelBulk({ srcCurrency: 'btc', dstCurrency: 'rls', hours: 1 });
 await client.orders.listTrades({ srcCurrency: 'btc', dstCurrency: 'rls' });
 ```
+
+#### Take profit and stop loss
+
+A `limit` order, spot or margin, can carry its take profit and/or stop loss in `exitOrders`. Nobitex places them once the order fills completely, or fills partially and the rest is cancelled. The feature is experimental and enabled for some users only; others get `FeatureUnavailable`.
+
+```ts
+const { order } = await client.orders.create({
+  type: 'buy',
+  srcCurrency: 'btc',
+  dstCurrency: 'usdt',
+  amount: '0.01',
+  price: '50000',
+  // Take profit at 55000; stop loss triggers at 48000 and sells at 47900 or better.
+  // Pass only `price`, or only the two stop prices, to set just one of them.
+  exitOrders: [{ price: '55000', stopPrice: '48000', stopLimitPrice: '47900' }],
+});
+
+await client.orders.editExitOrders({ id: order.id, exitOrders: [{ price: '56000' }] }); // replace
+await client.orders.editExitOrders({ id: order.id, exitOrders: [] }); // remove
+
+// After the order fills: was the exit order placed?
+const { order: filled } = await client.orders.getStatus({ id: order.id });
+console.log(filled.exitOrders?.[0]?.status); // 'not_triggered' | 'created' | 'failed'
+```
+
+Margin works the same way with `client.margin.createOrder()` and `client.margin.editExitOrders()`.
 
 ### Margin trading
 
@@ -378,7 +402,17 @@ ws.subscribe(channels.privateOrders(websocketAuthParam), (event) => console.log(
 ws.connect();
 ```
 
-Channels: `orderBook(symbol)`, `candle(symbol, resolution)`, `trades(symbol)`, `marketStats(symbol)`, `allMarketStats()`, `privateOrders(authParam)`, `privateTrades(authParam)`. Fossil delta compression is on by default and cuts bandwidth by about 60%. `ws.raw` exposes the underlying `Centrifuge` instance.
+Channels: `orderBook(symbol)`, `orderBookDepth(symbol, { depth, intervalMs })`, `candle(symbol, resolution)`, `trades(symbol)`, `marketStats(symbol)`, `allMarketStats()`, `privateOrders(authParam)`, `privateTrades(authParam)`. Fossil delta compression is on by default and cuts bandwidth by about 60%. `ws.raw` exposes the underlying `Centrifuge` instance.
+
+For faster order books in selected markets, choose the depth (5 or 24 levels per side) and the update interval (100 or 1000 ms):
+
+```ts
+ws.subscribe(channels.orderBookDepth('BTCIRT', { depth: 5, intervalMs: 100 }), (book) => {
+  console.log(book.bids[0], book.asks[0]);
+});
+```
+
+Nobitex occasionally delivers the 100 ms channels out of order. The SDK drops the late snapshots and leaves delta compression off for these channels, because a delta applied out of order makes `centrifuge` throw an unhandled error. `NobitexWebSocket.create({ delta: true })` overrides that.
 
 Use `NobitexWebSocket.create({ environment: 'testnet' })` for `wss://testnetws.nobitex.ir`. The private orders channel also publishes `{ status: 'Failed', code, message, clientOrderId }` when an order is rejected after submission, so check `event.status === 'Failed'` before reading order fields. Minute candles (`1`, `5`, `15`, `30`) cover only the last 7 days, both over the WebSocket and through `market.getOHLC()`.
 
@@ -422,6 +456,7 @@ Every method takes an optional last argument `{ signal?, timeout?, headers? }`. 
 | --------------------------------------- | -------------------------------- |
 | `getProfile()`                          | `GET /users/profile`             |
 | `getLimitations()`                      | `POST /users/limitations`        |
+| `getRestrictions()`                     | `GET /users/restrictions`        |
 | `addCard({ number, bank? })`            | `POST /users/cards-add`          |
 | `addBankAccount({ shaba, number? })`    | `POST /users/accounts-add`       |
 | `deleteCard({ id })`                    | `POST /users/cards-delete`       |
@@ -435,16 +470,17 @@ Every method takes an optional last argument `{ signal?, timeout?, headers? }`. 
 <details>
 <summary><b>Wallets</b>: <code>client.wallets</code> 🔐</summary>
 
-| Method                                                            | Endpoint                               |
-| ----------------------------------------------------------------- | -------------------------------------- |
-| `list({ type? })` (`spot`, `margin`, `credit`, `debit`)           | `POST /users/wallets/list`             |
-| `getSummaries({ currencies?, type? })`                            | `POST /v2/wallets`                     |
-| `getBalance(currency)`                                            | `POST /users/wallets/balance`          |
-| `getTransactions({ wallet, page?, pageSize? })`                   | `GET /users/wallets/transactions/list` |
-| `getTransactionHistory({ currency?, tp?, from?, to?, fromId? })`  | `GET /users/transactions-history`      |
-| `getDeposits({ wallet?, page?, pageSize? })`                      | `GET /users/wallets/deposits/list`     |
-| `generateAddress({ currency \| wallet, network?, addressType? })` | `POST /users/wallets/generate-address` |
-| `transfer({ currency, amount, src, dst })`                        | `POST /wallets/transfer`               |
+| Method                                                                            | Endpoint                               |
+| --------------------------------------------------------------------------------- | -------------------------------------- |
+| `list({ type?, includeDepositAddresses? })` (`spot`, `margin`, `credit`, `debit`) | `POST /users/wallets/list`             |
+| `getSummaries({ currencies?, type? })`                                            | `POST /v2/wallets`                     |
+| `getBalance(currency)`                                                            | `POST /users/wallets/balance`          |
+| `getTransactions({ wallet, page?, pageSize? })`                                   | `GET /users/wallets/transactions/list` |
+| `getTransactionHistory({ currency?, tp?, from?, to?, fromId? })`                  | `GET /users/transactions-history`      |
+| `getDeposits({ wallet?, page?, pageSize? })`                                      | `GET /users/wallets/deposits/list`     |
+| `generateAddress({ currency \| wallet, network?, addressType? })`                 | `POST /users/wallets/generate-address` |
+| `transfer({ currency, amount, src, dst })`                                        | `POST /wallets/transfer`               |
+| `bulkTransfer({ src, dst, transfers })` (all or nothing)                          | `POST /wallets/bulk-transfer`          |
 
 </details>
 
@@ -462,37 +498,57 @@ Several deposit addresses per coin and network (tag/memo networks such as XRP an
 </details>
 
 <details>
+<summary><b>Internal transfers</b>: <code>client.internalTransfers</code> 🔐</summary>
+
+Instant, off-chain transfers to another Nobitex user. No funds move before `confirm()`.
+
+| Method                                                 | Endpoint                                                  |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| `getCurrencies()`                                      | `POST /users/wallets/internal-transfer-options`           |
+| `updateSettings({ showFullName })` (enables receiving) | `POST /users/wallets/internal-transfer-settings`          |
+| `resolveTarget(publicId)`                              | `POST /v2/users/wallets/internal-transfer/resolve-target` |
+| `create({ currency, amount, target, description? })`   | `POST /v2/users/wallets/internal-transfer/request`        |
+| `confirm(trackingId, { totp })` 🔑                     | `POST /v2/users/wallets/internal-transfer/confirm`        |
+| `cancel(trackingId)`                                   | `PUT /v2/users/wallets/internal-transfer/cancel`          |
+| `getWithdrawal(trackingId)` (sent)                     | `GET /v2/users/wallets/internal-transfer/withdraws/{id}`  |
+| `getDeposit(trackingId)` (received)                    | `GET /v2/users/wallets/internal-transfer/deposits/{id}`   |
+
+</details>
+
+<details>
 <summary><b>Spot orders</b>: <code>client.orders</code> 🔐</summary>
 
-| Method                                                                                                    | Endpoint                            |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `create(params)` (limit, market, stop_limit, stop_market, OCO)                                            | `POST /market/orders/add`           |
-| `getStatus({ id } \| { clientOrderId })`                                                                  | `POST /market/orders/status`        |
-| `list({ status?, type?, execution?, tradeType?, srcCurrency?, dstCurrency?, details?, fromId?, order? })` | `GET /market/orders/list`           |
-| `replace({ cancelOrderId \| cancelClientOrderId, ...newOrder })` (atomic cancel + create)                 | `POST /market/orders/replace`       |
-| `updateStatus({ order \| clientOrderId, status: 'canceled' })`                                            | `POST /market/orders/update-status` |
-| `cancel(id \| { clientOrderId })`                                                                         | `POST /market/orders/update-status` |
-| `cancelBulk({ hours?, execution?, tradeType?, srcCurrency?, dstCurrency? })` (orders older than `hours`)  | `POST /market/orders/cancel-old`    |
-| `listTrades({ srcCurrency?, dstCurrency?, fromId?, tradeType?, tradeOrder?, page?, pageSize? })`          | `GET /market/trades/list`           |
-| `batchCreate(orders, { pro? })` _(experimental)_                                                          | `POST /market/orders/batch-add`     |
-| `batchCancel(orderIds)` _(experimental)_                                                                  | `POST /market/orders/cancel-batch`  |
-| `getOpenCount({ tradeType? })` _(experimental)_                                                           | `GET /market/orders/open-count`     |
+| Method                                                                                                                                 | Endpoint                               |
+| -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `create(params)` (limit, market, stop_limit, stop_market, OCO)                                                                         | `POST /market/orders/add`              |
+| `getStatus({ id } \| { clientOrderId })`                                                                                               | `POST /market/orders/status`           |
+| `list({ status?, type?, execution?, tradeType?, srcCurrency?, dstCurrency?, details?, includeTrades?, fromId?, strategyId?, order? })` | `GET /market/orders/list`              |
+| `replace({ cancelOrderId \| cancelClientOrderId, ...newOrder })` (atomic cancel + create)                                              | `POST /market/orders/replace`          |
+| `editExitOrders({ id, exitOrders })` (take profit / stop loss; `[]` removes it)                                                        | `POST /market/orders/edit-exit-orders` |
+| `updateStatus({ order \| clientOrderId, status: 'canceled' })`                                                                         | `POST /market/orders/update-status`    |
+| `cancel(id \| { clientOrderId })`                                                                                                      | `POST /market/orders/update-status`    |
+| `cancelBulk({ hours?, execution?, tradeType?, srcCurrency?, dstCurrency? })` (orders older than `hours`)                               | `POST /market/orders/cancel-old`       |
+| `listTrades({ srcCurrency?, dstCurrency?, fromId?, tradeType?, tradeOrder?, page?, pageSize? })`                                       | `GET /market/trades/list`              |
+| `batchCreate(orders, { pro? })` _(experimental)_                                                                                       | `POST /market/orders/batch-add`        |
+| `batchCancel(orderIds)` _(experimental)_                                                                                               | `POST /market/orders/cancel-batch`     |
+| `getOpenCount({ tradeType? })` _(experimental)_                                                                                        | `GET /market/orders/open-count`        |
 
 </details>
 
 <details>
 <summary><b>Margin</b>: <code>client.margin</code> 🔐</summary>
 
-| Method                                                                     | Endpoint                               |
-| -------------------------------------------------------------------------- | -------------------------------------- |
-| `getMarkets()` (public; personalised with a token)                         | `GET /margin/markets/list`             |
-| `getLiquidityPools()` (public; personalised with a token)                  | `GET /liquidity-pools/list`            |
-| `getDelegationLimit(market)`                                               | `GET /margin/v2/delegation-limit`      |
-| `createOrder(params)` (incl. OCO, `clientOrderId`)                         | `POST /margin/orders/add`              |
-| `listPositions({ srcCurrency?, dstCurrency?, status?, page?, pageSize? })` | `GET /positions/list`                  |
-| `getPosition(id)`                                                          | `GET /positions/{id}/status`           |
-| `closePosition(id, params)` (incl. OCO, `clientOrderId`)                   | `POST /positions/{id}/close`           |
-| `editCollateral(id, collateral)`                                           | `POST /positions/{id}/edit-collateral` |
+| Method                                                                          | Endpoint                               |
+| ------------------------------------------------------------------------------- | -------------------------------------- |
+| `getMarkets()` (public; personalised with a token)                              | `GET /margin/markets/list`             |
+| `getLiquidityPools()` (public; personalised with a token)                       | `GET /liquidity-pools/list`            |
+| `getDelegationLimit(market)`                                                    | `GET /margin/v2/delegation-limit`      |
+| `createOrder(params)` (incl. OCO, `clientOrderId`, `exitOrders`)                | `POST /margin/orders/add`              |
+| `editExitOrders({ id, exitOrders })` (take profit / stop loss; `[]` removes it) | `POST /margin/orders/edit-exit-orders` |
+| `listPositions({ srcCurrency?, dstCurrency?, status?, page?, pageSize? })`      | `GET /positions/list`                  |
+| `getPosition(id)`                                                               | `GET /positions/{id}/status`           |
+| `closePosition(id, params)` (incl. OCO, `clientOrderId`)                        | `POST /positions/{id}/close`           |
+| `editCollateral(id, collateral)`                                                | `POST /positions/{id}/edit-collateral` |
 
 </details>
 
@@ -547,7 +603,7 @@ Several deposit addresses per coin and network (tag/memo networks such as XRP an
 
 | Method                                                                                       | Endpoint                     |
 | -------------------------------------------------------------------------------------------- | ---------------------------- |
-| `auth.login(...)` 🔑 _(deprecated: Nobitex is disabling bot login)_                          | `POST /auth/login/`          |
+| `auth.login(...)` 🔑 _(deprecated: needs a solved captcha)_                                  | `POST /auth/login/`          |
 | `auth.logout()` 🔐                                                                           | `POST /auth/logout/`         |
 | `auth.getWebSocketToken()` 🔐                                                                | `GET /auth/ws/token/`        |
 | `apiKeys.create({ name, permissions, ipAddressesWhitelist?, expirationDate? }, { totp })` 🔑 | `POST /apikeys/create`       |

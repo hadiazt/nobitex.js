@@ -24,7 +24,7 @@ import type {
 } from './options.js';
 
 /** HTTP methods used by the Nobitex API. */
-export type HttpMethod = 'GET' | 'POST' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 /**
  * - `none`: public endpoint, credentials are never sent.

@@ -7,6 +7,7 @@ import type {
   LimitationsResponse,
   OkResponse,
   ProfileResponse,
+  RestrictionsResponse,
 } from '../types/index.js';
 import { toCommaList } from '../utils/format.js';
 import { assertNonEmptyString, assertPositiveInteger, ensure } from '../utils/validation.js';
@@ -28,6 +29,14 @@ export class AccountResource extends Resource {
    */
   getLimitations(options?: RequestOptions): Promise<LimitationsResponse> {
     return this.request({ method: 'POST', path: '/users/limitations', idempotent: true }, options);
+  }
+
+  /**
+   * Active restrictions of the account, e.g. blocked withdrawals (`GET /users/restrictions`).
+   * Rate limit: 30/hour. Token only.
+   */
+  getRestrictions(options?: RequestOptions): Promise<RestrictionsResponse> {
+    return this.request({ method: 'GET', path: '/users/restrictions' }, options);
   }
 
   /**

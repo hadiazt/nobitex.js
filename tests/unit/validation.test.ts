@@ -4,6 +4,15 @@ import { createTestClient } from '../helpers/mock-fetch.js';
 
 type Case = [name: string, call: (client: NobitexClient) => Promise<unknown>, param: string];
 
+const limitOrder = {
+  type: 'buy',
+  srcCurrency: 'btc',
+  dstCurrency: 'usdt',
+  amount: '1',
+  price: '10',
+} as const;
+const stopLoss = [{ stopPrice: '9', stopLimitPrice: '8' }];
+
 // Casts simulate plain-JavaScript callers bypassing the type system.
 const cases: Case[] = [
   // Path-safety of symbols and ids
@@ -377,7 +386,26 @@ const cases: Case[] = [
   ['otp without usage', (c) => c.security.requestOtp({ type: 'email', usage: '' }), 'usage'],
   ['referral negative share', (c) => c.referral.createLink({ friendShare: -1 }), 'friendShare'],
   ['set referrer empty', (c) => c.referral.setReferrer(''), 'referrerCode'],
-  ['login without password', (c) => c.auth.login({ username: 'u', password: '' }), 'password'],
+  [
+    'login without password',
+    (c) => c.auth.login({ username: 'u', password: '', captcha: 'c' }),
+    'password',
+  ],
+  [
+    'login without captcha',
+    (c) => c.auth.login({ username: 'u', password: 'p' } as never),
+    'captcha',
+  ],
+  [
+    'login with the removed bot captcha',
+    (c) => c.auth.login({ username: 'u', password: 'p', captcha: 'api' }),
+    'captcha',
+  ],
+  [
+    'login with a blank captcha',
+    (c) => c.auth.login({ username: 'u', password: 'p', captcha: ' ' }),
+    'captcha',
+  ],
 
   // API keys
   [
@@ -638,7 +666,7 @@ const cases: Case[] = [
         dstCurrency: 'usdt',
         amount: '1',
         price: '1',
-        exitOrders: [{}, {}],
+        exitOrders: [{ price: '2' }, { price: '3' }],
       }),
     'exitOrders',
   ],
@@ -670,6 +698,238 @@ const cases: Case[] = [
       }),
     'clientOrderId',
   ],
+
+  // Exit orders (TP/SL)
+  [
+    'TP/SL on a market order',
+    (c) => c.orders.create({ ...limitOrder, execution: 'market', exitOrders: stopLoss } as never),
+    'exitOrders',
+  ],
+  [
+    'TP/SL on a stop-limit order',
+    (c) =>
+      c.orders.create({
+        ...limitOrder,
+        execution: 'stop_limit',
+        stopPrice: '11',
+        exitOrders: stopLoss,
+      } as never),
+    'exitOrders',
+  ],
+  [
+    'TP/SL on a spot OCO order',
+    (c) =>
+      c.orders.create({
+        ...limitOrder,
+        mode: 'oco',
+        stopPrice: '11',
+        stopLimitPrice: '12',
+        exitOrders: stopLoss,
+      } as never),
+    'exitOrders',
+  ],
+  [
+    'TP/SL on a margin OCO order',
+    (c) =>
+      c.margin.createOrder({
+        ...limitOrder,
+        mode: 'oco',
+        stopPrice: '11',
+        stopLimitPrice: '12',
+        exitOrders: stopLoss,
+      } as never),
+    'exitOrders',
+  ],
+  [
+    'TP/SL on a replacement OCO order',
+    (c) =>
+      c.orders.replace({
+        cancelOrderId: 1,
+        ...limitOrder,
+        mode: 'oco',
+        stopPrice: '11',
+        stopLimitPrice: '12',
+        exitOrders: stopLoss,
+      } as never),
+    'exitOrders',
+  ],
+  [
+    'TP/SL in a batch',
+    (c) => c.orders.batchCreate([limitOrder, { ...limitOrder, exitOrders: stopLoss }]),
+    'orders[1].exitOrders',
+  ],
+  [
+    'empty exit order',
+    (c) => c.orders.create({ ...limitOrder, exitOrders: [{}] } as never),
+    'exitOrders[0]',
+  ],
+  [
+    'null exit order',
+    (c) => c.margin.createOrder({ ...limitOrder, exitOrders: [null] } as never),
+    'exitOrders[0]',
+  ],
+  [
+    'stop loss without stopLimitPrice',
+    (c) => c.orders.create({ ...limitOrder, exitOrders: [{ stopPrice: '9' }] } as never),
+    'exitOrders[0].stopLimitPrice',
+  ],
+  [
+    'stop loss without stopPrice',
+    (c) =>
+      c.orders.create({
+        ...limitOrder,
+        exitOrders: [{ price: '12', stopLimitPrice: '9' }],
+      } as never),
+    'exitOrders[0].stopPrice',
+  ],
+  [
+    'zero take-profit price',
+    (c) => c.orders.editExitOrders({ id: 1, exitOrders: [{ price: '0' }] }),
+    'exitOrders[0].price',
+  ],
+  [
+    'invalid exit clientOrderId',
+    (c) => c.orders.editExitOrders({ id: 1, exitOrders: [{ price: '1', clientOrderId: 'a b' }] }),
+    'exitOrders[0].clientOrderId',
+  ],
+  [
+    'edit spot TP/SL with a bad id',
+    (c) => c.orders.editExitOrders({ id: 0, exitOrders: [] }),
+    'id',
+  ],
+  [
+    'edit spot TP/SL without exitOrders',
+    (c) => c.orders.editExitOrders({ id: 1 } as never),
+    'exitOrders',
+  ],
+  [
+    'edit margin TP/SL with a bad id',
+    (c) => c.margin.editExitOrders({ id: 1.5, exitOrders: [] }),
+    'id',
+  ],
+  [
+    'edit margin TP/SL with two entries',
+    (c) => c.margin.editExitOrders({ id: 1, exitOrders: [{ price: '1' }, { price: '2' }] }),
+    'exitOrders',
+  ],
+  ['orders list bad strategyId', (c) => c.orders.list({ strategyId: 0 }), 'strategyId'],
+
+  // Wallet options and bulk transfer
+  [
+    'wallet list non-boolean includeDepositAddresses',
+    (c) => c.wallets.list({ includeDepositAddresses: 'no' as never }),
+    'includeDepositAddresses',
+  ],
+  [
+    'orders list non-boolean includeTrades',
+    (c) => c.orders.list({ includeTrades: 1 as never }),
+    'includeTrades',
+  ],
+  [
+    'orders list with trades and pageSize > 50',
+    (c) => c.orders.list({ includeTrades: true, pageSize: 51 }),
+    'pageSize',
+  ],
+  [
+    'bulk transfer to the same wallet',
+    (c) => c.wallets.bulkTransfer({ src: 'spot', dst: 'spot', transfers: [] }),
+    'dst',
+  ],
+  [
+    'bulk transfer from an unknown wallet',
+    (c) => c.wallets.bulkTransfer({ src: 'credit' as 'spot', dst: 'margin', transfers: [] }),
+    'src',
+  ],
+  [
+    'empty bulk transfer',
+    (c) => c.wallets.bulkTransfer({ src: 'spot', dst: 'margin', transfers: [] }),
+    'transfers',
+  ],
+  [
+    'bulk transfer without a list',
+    (c) => c.wallets.bulkTransfer({ src: 'spot', dst: 'margin' } as never),
+    'transfers',
+  ],
+  [
+    'bulk transfer of 21 currencies',
+    (c) =>
+      c.wallets.bulkTransfer({
+        src: 'spot',
+        dst: 'margin',
+        transfers: Array.from({ length: 21 }, (_, i) => ({ currency: `c${i}`, amount: '1' })),
+      }),
+    'transfers',
+  ],
+  [
+    'bulk transfer with a repeated currency',
+    (c) =>
+      c.wallets.bulkTransfer({
+        src: 'spot',
+        dst: 'margin',
+        transfers: [
+          { currency: 'usdt', amount: '1' },
+          { currency: 'USDT', amount: '2' },
+        ],
+      }),
+    'transfers[1].currency',
+  ],
+  [
+    'bulk transfer of a zero amount',
+    (c) =>
+      c.wallets.bulkTransfer({
+        src: 'spot',
+        dst: 'margin',
+        transfers: [{ currency: 'usdt', amount: 0 }],
+      }),
+    'transfers[0].amount',
+  ],
+
+  // Internal transfers
+  [
+    'internal transfer settings without showFullName',
+    (c) => c.internalTransfers.updateSettings({} as never),
+    'showFullName',
+  ],
+  ['resolve an empty target', (c) => c.internalTransfers.resolveTarget(' '), 'target'],
+  [
+    'internal transfer with a numeric target',
+    (c) => c.internalTransfers.create({ currency: 'btc', amount: '1', target: 123456789 as never }),
+    'target',
+  ],
+  [
+    'internal transfer of a zero amount',
+    (c) => c.internalTransfers.create({ currency: 'btc', amount: '0', target: '1' }),
+    'amount',
+  ],
+  [
+    'internal transfer without currency',
+    (c) => c.internalTransfers.create({ currency: '', amount: '1', target: '1' }),
+    'currency',
+  ],
+  [
+    'internal transfer with a long description',
+    (c) =>
+      c.internalTransfers.create({
+        currency: 'btc',
+        amount: '1',
+        target: '1',
+        description: 'x'.repeat(1001),
+      }),
+    'description',
+  ],
+  [
+    'confirm an internal transfer without 2FA',
+    (c) => c.internalTransfers.confirm('a1b2c3d4', {} as never),
+    'totp',
+  ],
+  [
+    'confirm without options',
+    (c) => c.internalTransfers.confirm('a1b2c3d4', undefined as never),
+    'totp',
+  ],
+  ['cancel without tracking id', (c) => c.internalTransfers.cancel(''), 'trackingId'],
+  ['path traversal in tracking id', (c) => c.internalTransfers.getWithdrawal('../x'), 'trackingId'],
+  ['deposit lookup bad id', (c) => c.internalTransfers.getDeposit('a/b'), 'trackingId'],
 
   // Deposit addresses
   [

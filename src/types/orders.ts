@@ -57,6 +57,73 @@ export interface OcoParams {
   stopLimitPrice: MonetaryInput;
 }
 
+/** Fields shared by every exit order. */
+interface ExitOrderBase {
+  /**
+   * Client-side id of the exit order (≤ 32 characters: letters, digits and `-`). Must be unique
+   * among the user's open orders once the exit order is placed.
+   */
+  clientOrderId?: string;
+}
+
+/**
+ * Take-profit / stop-loss (TP/SL) attached to a limit order:
+ * - **both** (`price` + `stopPrice` + `stopLimitPrice`): placed as an OCO order;
+ * - **take profit only** (`price`): a limit order;
+ * - **stop loss only** (`stopPrice` + `stopLimitPrice`): a stop-limit order.
+ *
+ * Price condition — parent `buy`: `price` above and both stop prices below the entry price;
+ * parent `sell`: the other way around. For margin orders the stop prices must also be on the safe
+ * side of the liquidation price (above it for `buy`, below it for `sell`).
+ */
+export type ExitOrderParams = ExitOrderBase &
+  (
+    | {
+        /** Take-profit limit price. */
+        price: MonetaryInput;
+        /** Stop-loss trigger price. */
+        stopPrice: MonetaryInput;
+        /** Stop-loss limit price. */
+        stopLimitPrice: MonetaryInput;
+      }
+    | { price: MonetaryInput; stopPrice?: never; stopLimitPrice?: never }
+    | { price?: never; stopPrice: MonetaryInput; stopLimitPrice: MonetaryInput }
+  );
+
+/** TP/SL of a new order. Only `limit` (non-OCO) orders support it. */
+export type AttachedExitOrders =
+  | {
+      execution?: 'limit';
+      /** Take-profit / stop-loss, at most one entry (see {@link ExitOrderParams}). */
+      exitOrders?: readonly ExitOrderParams[];
+    }
+  | { execution: Exclude<OrderExecutionParam, 'limit'>; exitOrders?: never };
+
+/** State of the TP/SL attached to an order, as returned by the API. */
+export interface AttachedExitOrder {
+  /** Take-profit limit price. */
+  price: Monetary | null;
+  /** Stop-loss trigger price. */
+  stopPrice: Monetary | null;
+  /** Stop-loss limit price. */
+  stopLimitPrice: Monetary | null;
+  clientOrderId: string | null;
+  /** `not_triggered` until the parent order fills, then `created` or `failed`. */
+  status: 'not_triggered' | 'created' | 'failed';
+  /** Id of the exit order that was placed (`created` only). */
+  orderId?: number | null;
+  /** Why the exit order could not be placed, e.g. `OverValueOrder` (`failed` only). */
+  reason?: string | null;
+}
+
+/** Parameters for the spot and margin `edit-exit-orders` endpoints. */
+export interface EditExitOrdersParams {
+  /** Id of the open parent (`limit`) order. */
+  id: number;
+  /** New TP/SL, replacing the current one (at most one entry). `[]` removes it. */
+  exitOrders: readonly ExitOrderParams[];
+}
+
 /** Fields shared by every spot order. */
 export interface SpotOrderBase {
   type: OrderSide;
@@ -79,7 +146,7 @@ export interface SpotOrderBase {
 }
 
 /** A regular (non-OCO) spot order. */
-export type SingleOrderParams = SpotOrderBase & OrderExecutionParams;
+export type SingleOrderParams = SpotOrderBase & OrderExecutionParams & AttachedExitOrders;
 
 /** An OCO spot order. */
 export type OcoOrderParams = SpotOrderBase & OcoParams;
@@ -121,6 +188,10 @@ export interface Order {
   leverage?: Monetary;
   /** Margin orders only: opening or closing a position. */
   side?: 'open' | 'close';
+  /** Links an order to its TP/SL orders; filter by it with `orders.list({ strategyId })`. */
+  strategyId?: number | null;
+  /** TP/SL attached to the order. Absent when there is none. */
+  exitOrders?: AttachedExitOrder[] | null;
 }
 
 /** Response of single-order creation. */
@@ -155,11 +226,32 @@ export interface ListOrdersParams extends PaginationParams {
    * single page is returned).
    */
   fromId?: number;
+  /** Adds every order's `trades`. Limits `pageSize` to 50 (also its default). */
+  includeTrades?: boolean;
+  /** Only orders of one TP/SL strategy (`strategyId` of an order). */
+  strategyId?: number;
   order?: OrderSortKey;
 }
 
 /** An order as returned by `GET /market/orders/list`: `id` is only included with `details: 2`. */
-export type ListedOrder = Omit<Order, 'id'> & { id?: number };
+export type ListedOrder = Omit<Order, 'id'> & {
+  id?: number;
+  /** All trades of the order, oldest first (only with `includeTrades: true`). */
+  trades?: OrderFill[];
+};
+
+/** A trade that filled (part of) an order. */
+export interface OrderFill {
+  id: number;
+  timestamp: ISODateString;
+  price: Monetary;
+  /** In the order's source currency. */
+  amount: Monetary;
+  /** In the order's destination currency. */
+  total: Monetary;
+  /** In the source currency for buys, in the destination currency for sells. */
+  fee: Monetary;
+}
 
 /** `GET /market/orders/list` */
 export interface ListOrdersResponse extends OkResponse, HasNext {
@@ -264,12 +356,6 @@ export type ReplaceOrderTarget =
   | { cancelOrderId: number; cancelClientOrderId?: string }
   | { cancelClientOrderId: string; cancelOrderId?: number };
 
-/**
- * Exit-order configuration of a replacement order. Its shape follows the regular order-creation
- * rules and is not further documented, so it is sent unchanged.
- */
-export type ExitOrderParams = Readonly<Record<string, unknown>>;
-
 /** Fields of the new order created by a replacement (the old order's fields are not copied). */
 export interface ReplacementOrderBase {
   /** Side of the new order. */
@@ -285,12 +371,13 @@ export interface ReplacementOrderBase {
   amount: MonetaryInput;
   /** Client id of the **new** order (≤ 32 characters: letters, digits and `-`). */
   clientOrderId?: string;
-  /** At most one exit-order entry. */
-  exitOrders?: readonly ExitOrderParams[];
 }
 
 /** Parameters for `POST /market/orders/replace` (regular new order). */
-export type ReplaceOrderParams = ReplaceOrderTarget & ReplacementOrderBase & OrderExecutionParams;
+export type ReplaceOrderParams = ReplaceOrderTarget &
+  ReplacementOrderBase &
+  OrderExecutionParams &
+  AttachedExitOrders;
 
 /** Parameters for `POST /market/orders/replace` (OCO new order). */
 export type ReplaceOcoOrderParams = ReplaceOrderTarget & ReplacementOrderBase & OcoParams;

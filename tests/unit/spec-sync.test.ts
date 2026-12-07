@@ -85,8 +85,8 @@ describe('auth.login deprecation', () => {
     const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
     const login = { status: 'success', key: 'k', device: 'd' };
     const { client } = createTestClient({}, () => jsonResponse(login));
-    await client.auth.login({ username: 'u@x.io', password: 'p' }, { totp: '1' });
-    await client.auth.login({ username: 'u@x.io', password: 'p' }, { totp: '1' });
+    await client.auth.login({ username: 'u@x.io', password: 'p', captcha: 'c' }, { totp: '1' });
+    await client.auth.login({ username: 'u@x.io', password: 'p', captcha: 'c' }, { totp: '1' });
     const calls = emitWarning.mock.calls.filter(
       ([, options]) =>
         (options as { code?: string } | undefined)?.code === 'NOBITEX_LOGIN_DEPRECATED',
@@ -99,6 +99,24 @@ describe('auth.login deprecation', () => {
 });
 
 describe('non-idempotent endpoints added in Aban/Azar 1405', () => {
+  it('never retries money-moving transfers, even on 5xx', async () => {
+    const { client, requests } = createTestClient(
+      { token: 't', retry: { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 } },
+      () => jsonResponse({ status: 'failed', code: 'DepositCreationFailed' }, 500),
+    );
+    const calls = [
+      client.internalTransfers.create({ currency: 'btc', amount: '1', target: '0123456789' }),
+      client.internalTransfers.confirm('a1b2c3d4', { totp: '123456' }),
+      client.wallets.bulkTransfer({
+        src: 'spot',
+        dst: 'margin',
+        transfers: [{ currency: 'usdt', amount: '1' }],
+      }),
+    ];
+    for (const call of calls) await expect(call).rejects.toBeInstanceOf(NobitexApiError);
+    expect(requests).toHaveLength(3);
+  });
+
   it('never retries orders.replace or depositAddresses.generate, even on 5xx', async () => {
     const { client, requests } = createTestClient(
       { token: 't', retry: { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 } },

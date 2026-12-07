@@ -77,6 +77,25 @@ describe('order creation overloads', () => {
     );
   });
 
+  it('accepts TP/SL on limit orders only', () => {
+    const base = { srcCurrency: 'btc', dstCurrency: 'usdt', amount: '1', type: 'buy' } as const;
+    expectTypeOf(
+      client.orders.create({ ...base, price: '10', exitOrders: [{ price: '12' }] }),
+    ).resolves.toEqualTypeOf<OrderResponse>();
+    void client.margin.createOrder({
+      ...base,
+      price: '10',
+      exitOrders: [{ price: '12', stopPrice: '9', stopLimitPrice: '8' }],
+    });
+    // @ts-expect-error TP/SL is not available for market orders
+    void client.orders.create({ ...base, execution: 'market', exitOrders: [{ price: '12' }] });
+    void client.orders.editExitOrders({
+      id: 1,
+      // @ts-expect-error a stop loss needs both stop prices
+      exitOrders: [{ stopPrice: '9' }],
+    });
+  });
+
   it('rejects invalid parameter combinations at compile time', () => {
     // @ts-expect-error -- limit orders need a price
     void client.orders.create({ type: 'buy', srcCurrency: 'btc', dstCurrency: 'rls', amount: '1' });
@@ -111,6 +130,9 @@ describe('WebSocket channel payloads', () => {
     >();
     expectTypeOf<
       ChannelPayload<ReturnType<typeof channels.orderBook>>
+    >().toEqualTypeOf<OrderBookEvent>();
+    expectTypeOf<
+      ChannelPayload<ReturnType<typeof channels.orderBookDepth>>
     >().toEqualTypeOf<OrderBookEvent>();
     expectTypeOf<ChannelPayload<'something-else'>>().toBeUnknown();
   });

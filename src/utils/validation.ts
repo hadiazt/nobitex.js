@@ -58,6 +58,15 @@ export function assertOneOf<T extends string>(
   );
 }
 
+/** Asserts that a 2FA code was passed, for endpoints that always need the `X-TOTP` header. */
+export function assertTotp(options: { totp?: string | undefined } | undefined): void {
+  ensure(
+    options?.totp !== undefined && options.totp.trim() !== '',
+    'totp',
+    'a 2FA code is required (pass `{ totp }`)',
+  );
+}
+
 /** Validates optional `page` / `pageSize` values (1–100 per the API). */
 export function assertPagination(params: { page?: number; pageSize?: number }): void {
   if (params.page !== undefined) {

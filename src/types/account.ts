@@ -1,4 +1,4 @@
-import type { Monetary, OkResponse } from './common.js';
+import type { LiteralUnion, Monetary, OkResponse } from './common.js';
 
 /** Bank card registered on the account. */
 export interface BankCard {
@@ -65,6 +65,7 @@ export interface Profile {
 export interface ProfileResponse extends OkResponse {
   profile: Profile;
   isBusinessAccount?: boolean;
+  /** Last month's trades. Zero-fee trades with oneself are not counted. */
   tradeStats: {
     monthTradesTotal: Monetary;
     monthTradesCount: number;
@@ -100,6 +101,25 @@ export interface LimitationsResponse extends OkResponse {
     /** Deposit limits of the user level. */
     depositLimits?: Record<string, unknown>;
   };
+}
+
+/** An active restriction of the account. */
+export interface UserRestriction {
+  /**
+   * What is restricted: `Withdraw` (rial and crypto), `Withdraw Coin`, `Withdraw Rial` or
+   * `Shetab Deposit`.
+   */
+  action: LiteralUnion<'Withdraw' | 'Withdraw Coin' | 'Withdraw Rial' | 'Shetab Deposit'>;
+  /** Human-readable (Persian) explanation, if any. */
+  reason: string | null;
+  /** End of the restriction; `null` when it was not announced. */
+  endsAt: string | null;
+}
+
+/** `GET /users/restrictions` */
+export interface RestrictionsResponse extends OkResponse {
+  /** Empty when nothing is restricted. */
+  restrictions: UserRestriction[];
 }
 
 /** Parameters for `POST /users/cards-add`. */

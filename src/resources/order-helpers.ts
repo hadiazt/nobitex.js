@@ -1,5 +1,10 @@
 import { CLIENT_ORDER_ID_MAX_LENGTH } from '../constants.js';
-import type { OcoParams, OrderExecutionParam, OrderExecutionParams } from '../types/index.js';
+import type {
+  MonetaryInput,
+  OcoParams,
+  OrderExecutionParam,
+  OrderExecutionParams,
+} from '../types/index.js';
 import { toPositiveMonetaryString } from '../utils/format.js';
 import { assertNonEmptyString, assertOneOf, ensure } from '../utils/validation.js';
 
@@ -77,19 +82,73 @@ export function buildPriceFields(
 }
 
 /** Validates an optional `clientOrderId` (≤ 32 characters: letters, digits and `-`). */
-export function assertClientOrderId(value: unknown): void {
+export function assertClientOrderId(value: unknown, param = 'clientOrderId'): void {
   if (value === undefined) return;
-  assertNonEmptyString(value, 'clientOrderId');
+  assertNonEmptyString(value, param);
   ensure(
     value.length <= CLIENT_ORDER_ID_MAX_LENGTH,
-    'clientOrderId',
+    param,
     `must be at most ${CLIENT_ORDER_ID_MAX_LENGTH} characters`,
   );
+  ensure(CLIENT_ORDER_ID_PATTERN.test(value), param, 'may only contain letters, digits and "-"');
+}
+
+/** Validates and serialises a TP/SL list (at most one entry; `[]` is allowed). */
+export function buildExitOrders(value: unknown): Record<string, string>[] {
   ensure(
-    CLIENT_ORDER_ID_PATTERN.test(value),
-    'clientOrderId',
-    'may only contain letters, digits and "-"',
+    Array.isArray(value) && value.length <= 1,
+    'exitOrders',
+    'must be an array with at most one entry',
   );
+  return value.map((entry: unknown, i) => {
+    const path = `exitOrders[${i}]`;
+    ensure(typeof entry === 'object' && entry !== null, path, 'must be an object');
+    const exit = entry as Partial<
+      Record<'price' | 'stopPrice' | 'stopLimitPrice', MonetaryInput> & { clientOrderId: string }
+    >;
+    const hasStopLoss = exit.stopPrice !== undefined || exit.stopLimitPrice !== undefined;
+    ensure(
+      exit.price !== undefined || hasStopLoss,
+      path,
+      'needs a take profit ("price") and/or a stop loss ("stopPrice" and "stopLimitPrice")',
+    );
+    ensure(
+      (exit.stopPrice === undefined) === (exit.stopLimitPrice === undefined),
+      exit.stopPrice === undefined ? `${path}.stopPrice` : `${path}.stopLimitPrice`,
+      'a stop loss needs both "stopPrice" and "stopLimitPrice"',
+    );
+    assertClientOrderId(exit.clientOrderId, `${path}.clientOrderId`);
+
+    const fields: Record<string, string> = {};
+    for (const key of ['price', 'stopPrice', 'stopLimitPrice'] as const) {
+      const price = exit[key];
+      if (price !== undefined) fields[key] = toPositiveMonetaryString(price, `${path}.${key}`);
+    }
+    if (exit.clientOrderId !== undefined) fields.clientOrderId = exit.clientOrderId;
+    return fields;
+  });
+}
+
+/**
+ * Serialises the optional `exitOrders` of a new order. Rejected locally for anything but a plain
+ * limit order, so a stop loss is never silently missing.
+ *
+ * @param priceFields - Result of {@link buildPriceFields} for the same order.
+ */
+export function exitOrdersField(
+  params: object,
+  priceFields: Record<string, string>,
+): { exitOrders?: Record<string, string>[] } {
+  const value = (params as { exitOrders?: unknown }).exitOrders;
+  if (value === undefined) return {};
+  const exitOrders = buildExitOrders(value);
+  ensure(
+    exitOrders.length === 0 || (priceFields.execution === 'limit' && priceFields.mode !== 'oco'),
+    'exitOrders',
+    'are only supported for limit orders',
+  );
+  // The API only documents the field for limit orders; an empty list means "none".
+  return exitOrders.length === 0 ? {} : { exitOrders };
 }
 
 /** Validates a market pair and returns lower-cased currency codes. */

@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-07
+
+### Added
+
+- Take profit / stop loss (TP/SL): `exitOrders` on spot and margin `limit` orders
+  (`orders.create`, `margin.createOrder`), plus `orders.editExitOrders()` and
+  `margin.editExitOrders()` to change or remove it (`[]`). Orders now expose `exitOrders` (with
+  its `status`) and `strategyId`, and `orders.list()` can filter by `strategyId`. Experimental:
+  Nobitex enables it for some users only. `exitOrders` on any other order type, or in a batch, is
+  rejected locally so that a stop loss is never silently missing.
+- `channels.orderBookDepth(symbol, { depth, intervalMs })` for the new order-book WebSocket
+  channels: 5 or 24 levels per side, every 100 or 1000 ms, in selected markets.
+- `client.internalTransfers` for instant transfers to other Nobitex users: `getCurrencies`,
+  `updateSettings`, `resolveTarget`, `create`, `confirm` (2FA required, never retried), `cancel`,
+  `getWithdrawal` and `getDeposit`.
+- `wallets.bulkTransfer()` (`POST /wallets/bulk-transfer`) moves up to 20 currencies between the
+  spot and margin wallets, and the `WALLET_TRANSFER` API-key permission for it and for
+  `wallets.transfer()`, which API keys can now use.
+- `account.getRestrictions()` (`GET /users/restrictions`).
+- `includeTrades` for `orders.list()` and `includeDepositAddresses` for `wallets.list()`.
+- Error codes for exit orders, wallet transfers, internal transfers and login.
+
+### Changed
+
+- `auth.login()` requires a solved `captcha` (plus optional `captchaType` and `captchaKey`).
+  Nobitex removed the captcha-less bot login, so the old default `captcha: 'api'` could only fail;
+  it is now rejected locally. Bots must use an API key.
+- The `delta` WebSocket option now defaults to on for every channel **except** the 100 ms order
+  books. Nobitex occasionally delivers those out of order, and a delta applied out of order makes
+  `centrifuge` throw an unhandled "bad checksum" error. Late snapshots on these channels are
+  dropped.
+- `ExitOrderParams` is now fully typed (it was an open record), and `orders.replace()` accepts
+  `exitOrders` for `limit` orders only.
+
 ## [1.2.0] - 2026-11-25
 
 ### Added
