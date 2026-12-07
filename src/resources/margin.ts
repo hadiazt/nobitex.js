@@ -3,6 +3,7 @@ import type {
   ClosePositionOcoParams,
   ClosePositionParams,
   DelegationLimitResponse,
+  EditExitOrdersParams,
   LiquidityPoolsResponse,
   ListPositionsParams,
   ListPositionsResponse,
@@ -24,7 +25,9 @@ import {
 import {
   ORDER_SIDES,
   assertClientOrderId,
+  buildExitOrders,
   buildPriceFields,
+  exitOrdersField,
   marketPair,
   type PriceFieldOptions,
 } from './order-helpers.js';
@@ -105,6 +108,11 @@ export class MarginResource extends Resource {
    * Direction defaults to `sell`. Rate limit: 300 per 10 min, shared with spot orders. API keys
    * need the `TRADE` permission.
    *
+   * A `limit` order can carry its take profit and/or stop loss in `exitOrders` (experimental,
+   * enabled by Nobitex for some users). Nobitex places them to close the position once the order
+   * is filled completely, or is partially filled and the rest is cancelled. Stop-loss prices
+   * beyond the liquidation price fail with `InvalidExitPrice`.
+   *
    * @example
    * await client.margin.createOrder({ srcCurrency: 'btc', dstCurrency: 'usdt', type: 'buy', leverage: 2, amount: '0.01', price: '60000' });
    */
@@ -124,18 +132,46 @@ export class MarginResource extends Resource {
     const type = params.type ?? 'sell';
     assertOneOf(type, 'type', ORDER_SIDES);
     const clientOrderId = clientOrderIdOf(params);
+    const priceFields = buildPriceFields(params, MARGIN_PRICE_OPTIONS);
     const body: Record<string, unknown> = {
       ...marketPair(params.srcCurrency, params.dstCurrency),
       type,
       ...(params.leverage !== undefined && { leverage: leverageString(params.leverage) }),
       amount: toPositiveMonetaryString(params.amount, 'amount'),
-      ...buildPriceFields(params, MARGIN_PRICE_OPTIONS),
+      ...priceFields,
+      ...exitOrdersField(params, priceFields),
     };
     if (clientOrderId !== undefined) {
       ensure(body.mode !== 'oco', 'clientOrderId', 'is not supported for margin OCO orders');
       body.clientOrderId = clientOrderId;
     }
     return this.request({ method: 'POST', path: '/margin/orders/add', body }, options);
+  }
+
+  /**
+   * Replaces the take profit / stop loss of an open margin `limit` order that opens a position
+   * (`POST /margin/orders/edit-exit-orders`). Send the complete new TP/SL, or `[]` to remove it.
+   * Rate limit: 300 per 10 min. API keys need the `TRADE` permission.
+   *
+   * Fails with `OrderNotFound`, `OrderNotEditable` (e.g. the order is closed),
+   * `ExitOrderNotSupported`, `PriceConditionFailed`, `InvalidExitPrice` (stop loss beyond the
+   * liquidation price), or `FeatureUnavailable` when the (experimental) feature is not enabled
+   * for the user.
+   */
+  editExitOrders(
+    params: EditExitOrdersParams,
+    options?: RequestOptions,
+  ): Promise<MarginOrderResponse> {
+    assertPositiveInteger(params.id, 'id');
+    return this.request(
+      {
+        method: 'POST',
+        path: '/margin/orders/edit-exit-orders',
+        body: { id: params.id, exitOrders: buildExitOrders(params.exitOrders) },
+        idempotent: true,
+      },
+      options,
+    );
   }
 
   /**

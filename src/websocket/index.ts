@@ -9,6 +9,9 @@ import type { ChannelPayload } from './types.js';
 export { channels } from './channels.js';
 export type * from './types.js';
 
+/** Order-book channels on which Nobitex occasionally delivers publications out of order. */
+const FAST_ORDER_BOOK_PATTERN = /^public:orderbook-.+-100ms$/;
+
 /** Options for {@link NobitexWebSocket.create}. */
 export interface NobitexWebSocketOptions {
   /** WebSocket endpoint; overrides `environment`. */
@@ -23,8 +26,11 @@ export interface NobitexWebSocketOptions {
   /** Custom token provider; takes precedence over `client`. */
   getToken?: (() => Promise<string>) | undefined;
   /**
-   * Subscribe with fossil delta compression (default `true`), which cuts bandwidth by ~60%.
-   * Decoding is handled transparently by `centrifuge`.
+   * Fossil delta compression, which cuts bandwidth by ~60%. Decoding is handled transparently by
+   * `centrifuge`. By default it is used for every channel except the 100 ms order books: Nobitex
+   * occasionally delivers those out of order, and a delta applied to the wrong base makes
+   * `centrifuge` throw an unhandled "bad checksum" error. `true` forces it for those too, `false`
+   * turns it off everywhere.
    */
   delta?: boolean | undefined;
   /** Extra options passed to the `Centrifuge` constructor (e.g. `websocket` for old runtimes). */
@@ -52,12 +58,12 @@ export type ChannelHandler<C extends string> = (data: ChannelPayload<C>) => void
 export class NobitexWebSocket {
   /** Underlying `centrifuge` client for advanced use. */
   readonly raw: Centrifuge;
-  readonly #delta: boolean;
+  readonly #delta: boolean | undefined;
 
   /** Wraps an existing `Centrifuge` instance. Prefer {@link NobitexWebSocket.create}. */
   constructor(centrifuge: Centrifuge, options: { delta?: boolean | undefined } = {}) {
     this.raw = centrifuge;
-    this.#delta = options.delta ?? true;
+    this.#delta = options.delta;
   }
 
   /** Loads `centrifuge` and creates a (not yet connected) WebSocket client. */
@@ -117,21 +123,36 @@ export class NobitexWebSocket {
    * Subscribes to a channel with a payload type inferred from its name. Re-subscribing to the
    * same channel adds another handler to the existing subscription.
    *
+   * On the 100 ms order-book channels, snapshots that arrive after a newer one are dropped so the
+   * book never goes back in time.
+   *
    * @returns A function that removes this handler (and the subscription when it was the last one).
    */
   subscribe<C extends string>(channel: C, handler: ChannelHandler<C>): () => void {
     assertNonEmptyString(channel, 'channel');
+    const mayReorder = FAST_ORDER_BOOK_PATTERN.test(channel);
+    const delta = this.#delta ?? !mayReorder;
     const existing = this.raw.getSubscription(channel);
     const subscription =
-      existing ?? this.raw.newSubscription(channel, this.#delta ? { delta: 'fossil' } : {});
+      existing ?? this.raw.newSubscription(channel, delta ? { delta: 'fossil' } : {});
 
-    const listener = (ctx: { data: unknown }): void => {
+    let lastOffset = -1;
+    const resetOffset = (): void => {
+      lastOffset = -1; // A new stream epoch may restart the offsets.
+    };
+    const listener = (ctx: { data: unknown; offset?: number }): void => {
+      if (mayReorder && ctx.offset !== undefined) {
+        if (ctx.offset <= lastOffset) return;
+        lastOffset = ctx.offset;
+      }
       handler(parsePayload(ctx.data) as ChannelPayload<C>);
     };
+    subscription.on('subscribed', resetOffset);
     subscription.on('publication', listener);
     if (!existing) subscription.subscribe();
 
     return () => {
+      subscription.removeListener('subscribed', resetOffset);
       subscription.removeListener('publication', listener);
       if (subscription.listeners('publication').length === 0) {
         subscription.unsubscribe();

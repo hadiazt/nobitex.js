@@ -1,6 +1,5 @@
 import { API_KEY_PERMISSIONS } from '../constants.js';
 import { Resource, type RequestOptions, type TotpRequestOptions } from '../core/http-client.js';
-import { NobitexValidationError } from '../errors/index.js';
 import type {
   ApiKeyResponse,
   CreateApiKeyParams,
@@ -10,16 +9,9 @@ import type {
   UpdateApiKeyParams,
 } from '../types/index.js';
 import { toIsoDateTime } from '../utils/format.js';
-import { assertNonEmptyString, assertOneOf, ensure } from '../utils/validation.js';
+import { assertNonEmptyString, assertOneOf, assertTotp, ensure } from '../utils/validation.js';
 
 const MAX_WHITELISTED_IPS = 15;
-
-/** API-key management calls require a 2FA code in the `X-TOTP` header. */
-function assertTotp(options: TotpRequestOptions | undefined): void {
-  if (options?.totp === undefined || options.totp.trim() === '') {
-    throw new NobitexValidationError('totp', 'a 2FA code is required (pass `{ totp }`)');
-  }
-}
 
 function assertIpWhitelist(list: readonly string[] | undefined): void {
   if (list === undefined) return;
@@ -32,7 +24,7 @@ function assertIpWhitelist(list: readonly string[] | undefined): void {
 
 /**
  * Management of Ed25519 API keys. Keys are scoped by permissions (`READ`, `TRADE`, `WITHDRAW`,
- * `DEPOSIT`, `ADDRESS_BOOK`, `OTP`, `VIP_CREDIT`), can be restricted to up to 15 IP addresses
+ * `DEPOSIT`, `ADDRESS_BOOK`, `OTP`, `VIP_CREDIT`, `WALLET_TRANSFER`), can be restricted to up to 15 IP addresses
  * and given an expiry date. At most 20 active keys per user. These endpoints are token only and
  * need a 2FA code for every change; most users create keys in the Nobitex panel instead.
  * Rate limit: 10/min each.

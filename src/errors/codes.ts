@@ -13,6 +13,8 @@ export type KnownErrorCode =
   | 'TryAgainLater'
   // Authentication / 2FA
   | 'MissingCaptcha'
+  | 'InvalidCredential'
+  | 'ActionIsRestricted'
   | 'MissingOTP'
   | 'Invalid2FA'
   | 'InvalidOTP'
@@ -34,6 +36,10 @@ export type KnownErrorCode =
   | 'OrderNotFound'
   | 'OrderNotCancellable'
   | 'InvalidStopPrice'
+  // Exit orders (TP/SL)
+  | 'OrderNotEditable'
+  | 'ExitOrderNotSupported'
+  | 'InvalidExitPrice'
   // Margin
   | 'InvalidAmount'
   | 'SameDestination'
@@ -87,6 +93,21 @@ export type KnownErrorCode =
   | 'NotCancellable'
   | 'CoinDepositLimitation'
   | 'CoinDepositDisabled'
+  // Wallet transfers
+  | 'UnsupportedCoin'
+  | 'RestrictedSrc'
+  | 'InvalidSrc'
+  | 'InvalidDst'
+  // Internal transfers
+  | 'TargetNotFound'
+  | 'TargetQueryRequired'
+  | 'TargetNotSupportCurrency'
+  | 'TrackingIdRequired'
+  | 'TransferNotFound'
+  | 'InvalidTransfer'
+  | 'UnsuccessfulCancellation'
+  | 'WalletCreationFailed'
+  | 'DepositCreationFailed'
   // Deposit addresses
   | 'NetworkNotSupported'
   | 'InvalidNetwork'

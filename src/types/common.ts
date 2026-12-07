@@ -1,4 +1,10 @@
-import type { API_KEY_PERMISSIONS, OHLC_RESOLUTIONS, TAG_REQUIRED_NETWORKS } from '../constants.js';
+import type {
+  API_KEY_PERMISSIONS,
+  OHLC_RESOLUTIONS,
+  ORDER_BOOK_DEPTHS,
+  ORDER_BOOK_INTERVALS_MS,
+  TAG_REQUIRED_NETWORKS,
+} from '../constants.js';
 
 /**
  * A decimal amount as returned by the API. Nobitex serialises money as strings to avoid
@@ -128,6 +134,12 @@ export type TagRequiredNetwork = (typeof TAG_REQUIRED_NETWORKS)[number];
 
 /** OHLC candle resolution. */
 export type OhlcResolution = (typeof OHLC_RESOLUTIONS)[number];
+
+/** Price levels per side of an order-book depth channel. */
+export type OrderBookDepth = (typeof ORDER_BOOK_DEPTHS)[number];
+
+/** Update interval (milliseconds) of an order-book depth channel. */
+export type OrderBookIntervalMs = (typeof ORDER_BOOK_INTERVALS_MS)[number];
 
 /** API key permission. */
 export type ApiKeyPermission = (typeof API_KEY_PERMISSIONS)[number];

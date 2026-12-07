@@ -10,7 +10,10 @@ import type {
   LogoutResponse,
   WebSocketTokenResponse,
 } from '../types/index.js';
-import { assertNonEmptyString } from '../utils/validation.js';
+import { assertNonEmptyString, ensure } from '../utils/validation.js';
+
+/** Captcha values of the bot login that Nobitex removed in November 2026. */
+const REMOVED_CAPTCHAS: readonly unknown[] = [undefined, 'api', 'app', 'ip'];
 
 let loginDeprecationWarned = false;
 
@@ -21,9 +24,9 @@ function warnLoginDeprecated(): void {
   const proc = (globalThis as { process?: { emitWarning?: (msg: string, opts: object) => void } })
     .process;
   proc?.emitWarning?.(
-    'client.auth.login() uses the captcha-less bot login (POST /auth/login/ with captcha "api"), ' +
-      'which Nobitex is disabling (announcement of 2026-11-08). Create an API key in the Nobitex ' +
-      'panel and pass `apiKey: { key, privateKey }` (or NOBITEX_API_KEY / NOBITEX_API_PRIVATE_KEY).',
+    'client.auth.login() needs a solved captcha since Nobitex removed the bot login in November ' +
+      '2026. For bots, create an API key in the Nobitex panel and pass ' +
+      '`apiKey: { key, privateKey }` (or NOBITEX_API_KEY / NOBITEX_API_PRIVATE_KEY).',
     { type: 'DeprecationWarning', code: 'NOBITEX_LOGIN_DEPRECATED' },
   );
 }
@@ -47,25 +50,25 @@ export class AuthResource extends Resource {
   /**
    * Obtains a token with username/password (`POST /auth/login/`). Rate limit: 30 per 10 min.
    *
-   * Automated login requires an Iranian IP, 2FA enabled on the account (pass the current code as
-   * `options.totp`) and `captcha: 'api'` (the default). The token lifetime is returned in
-   * `expiresIn`.
+   * Needs the answer of a **solved captcha**: Nobitex removed the captcha-less bot login
+   * (`captcha: 'api'`, `'app'` or `'ip'`) in November 2026, so those values are rejected locally.
+   * Accounts with 2FA also need the current code in `options.totp`. The token lifetime is
+   * returned in `expiresIn`.
    *
-   * @deprecated Nobitex announced on 2026-11-08 that the captcha-less bot login (username,
-   *   password and 2FA code) is being disabled; requests authenticated with tokens obtained this
-   *   way will be rejected. Use API-key authentication instead:
+   * @deprecated Not usable by bots any more. Use API-key authentication instead:
    *   `new NobitexClient({ apiKey: { key, privateKey } })`. A one-time `DeprecationWarning` is
    *   emitted when this method is called.
-   *
-   * @example
-   * const { key, device } = await client.auth.login(
-   *   { username: 'me@example.com', password: process.env.NOBITEX_PASSWORD!, remember: true },
-   *   { totp: '123456' },
-   * );
    */
   async login(params: LoginParams, options: LoginOptions = {}): Promise<LoginResponse> {
     assertNonEmptyString(params.username, 'username');
     assertNonEmptyString(params.password, 'password');
+    ensure(
+      !REMOVED_CAPTCHAS.includes(params.captcha),
+      'captcha',
+      'must be a solved captcha: Nobitex removed the captcha-less bot login. ' +
+        'Use an API key instead: new NobitexClient({ apiKey: { key, privateKey } })',
+    );
+    assertNonEmptyString(params.captcha, 'captcha');
     warnLoginDeprecated();
     const { useToken = true, ...requestOptions } = options;
     const response = await this.request<LoginResponse>(
@@ -76,7 +79,9 @@ export class AuthResource extends Resource {
         body: {
           username: params.username,
           password: params.password,
-          captcha: params.captcha ?? 'api',
+          captcha: params.captcha,
+          ...(params.captchaType !== undefined && { captchaType: params.captchaType }),
+          ...(params.captchaKey !== undefined && { key: params.captchaKey }),
           ...(params.remember && { remember: 'yes' }),
           ...(params.device !== undefined && { device: params.device }),
         },

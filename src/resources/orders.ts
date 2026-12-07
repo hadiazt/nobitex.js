@@ -5,6 +5,7 @@ import type {
   BatchCreateOrdersResponse,
   CancelOrdersParams,
   CreateOrderParams,
+  EditExitOrdersParams,
   ListOrdersParams,
   ListOrdersResponse,
   ListUserTradesParams,
@@ -37,7 +38,9 @@ import {
   ORDER_SIDES,
   TRADE_TYPES,
   assertClientOrderId,
+  buildExitOrders,
   buildPriceFields,
+  exitOrdersField,
   marketPair,
 } from './order-helpers.js';
 
@@ -47,13 +50,15 @@ const SORT_KEYS = ['id', '-id', 'created_at', '-created_at', 'price', '-price'] 
 function buildSpotOrderBody(params: CreateOrderParams): Record<string, unknown> {
   assertOneOf(params.type, 'type', ORDER_SIDES);
   assertClientOrderId(params.clientOrderId);
+  const priceFields = buildPriceFields(params);
   return {
     type: params.type,
     ...marketPair(params.srcCurrency, params.dstCurrency),
     amount: toPositiveMonetaryString(params.amount, 'amount'),
-    ...buildPriceFields(params),
+    ...priceFields,
     ...(params.clientOrderId !== undefined && { clientOrderId: params.clientOrderId }),
     ...(params.pro && { pro: true }),
+    ...exitOrdersField(params, priceFields),
   };
 }
 
@@ -81,19 +86,16 @@ function buildReplaceBody(
   }
   assertOneOf(params.type, 'type', ORDER_SIDES);
   assertClientOrderId(params.clientOrderId);
-  if (params.exitOrders !== undefined) {
-    const count = arrayLength(params.exitOrders);
-    ensure(count >= 0 && count <= 1, 'exitOrders', 'must be an array with at most one entry');
-  }
+  const priceFields = buildPriceFields(params);
   return {
     ...(cancelOrderId !== undefined && { cancelOrderId }),
     ...(cancelClientOrderId !== undefined && { cancelClientOrderId }),
     type: params.type,
     ...marketPair(params.srcCurrency, params.dstCurrency),
     amount: toPositiveMonetaryString(params.amount, 'amount'),
-    ...buildPriceFields(params),
+    ...priceFields,
     ...(params.clientOrderId !== undefined && { clientOrderId: params.clientOrderId }),
-    ...(params.exitOrders !== undefined && { exitOrders: params.exitOrders }),
+    ...exitOrdersField(params, priceFields),
   };
 }
 
@@ -123,6 +125,16 @@ export class OrdersResource extends Resource {
    *
    * @example Limit order
    * await client.orders.create({ type: 'buy', srcCurrency: 'btc', dstCurrency: 'rls', amount: '0.01', price: '5200000000' });
+   * A `limit` order can carry its take profit and/or stop loss in `exitOrders` (experimental,
+   * enabled by Nobitex for some users). Nobitex places them in the opposite direction once the
+   * order is filled completely, or is partially filled and the rest is cancelled. Change or
+   * remove them with {@link OrdersResource.editExitOrders}.
+   *
+   * @example Limit order with take profit and stop loss
+   * await client.orders.create({
+   *   type: 'buy', srcCurrency: 'btc', dstCurrency: 'usdt', amount: '0.01', price: '50000',
+   *   exitOrders: [{ price: '55000', stopPrice: '48000', stopLimitPrice: '47900' }],
+   * });
    * @example Market order with a slippage guard
    * await client.orders.create({ type: 'sell', srcCurrency: 'usdt', dstCurrency: 'rls', amount: '50', execution: 'market', price: '600000' });
    * @example OCO order
@@ -162,7 +174,8 @@ export class OrdersResource extends Resource {
   }
 
   /**
-   * Lists the user's orders (`GET /market/orders/list`), 100 by default, up to 1000.
+   * Lists the user's orders (`GET /market/orders/list`), 100 by default, up to 1000. With
+   * `includeTrades: true` each order carries its trades, and a page holds at most 50 orders.
    * Rate limit: 30/min. API keys need the `READ` permission.
    *
    * @example
@@ -183,6 +196,7 @@ export class OrdersResource extends Resource {
       assertPositiveInteger(params.fromId, 'fromId');
       ensure(params.page === undefined, 'page', 'cannot be combined with "fromId"');
     }
+    if (params.strategyId !== undefined) assertPositiveInteger(params.strategyId, 'strategyId');
     if (params.page !== undefined) {
       ensure(
         Number.isInteger(params.page) && params.page >= 1,
@@ -190,12 +204,11 @@ export class OrdersResource extends Resource {
         'must be a positive integer',
       );
     }
+    if (params.includeTrades !== undefined) {
+      ensure(typeof params.includeTrades === 'boolean', 'includeTrades', 'must be a boolean');
+    }
     if (params.pageSize !== undefined) {
-      ensure(
-        Number.isInteger(params.pageSize) && params.pageSize >= 1 && params.pageSize <= 1000,
-        'pageSize',
-        'must be an integer between 1 and 1000',
-      );
+      assertIntegerInRange(params.pageSize, 'pageSize', 1, params.includeTrades ? 50 : 1000);
     }
     return this.request(
       {
@@ -208,7 +221,9 @@ export class OrdersResource extends Resource {
           tradeType: params.tradeType,
           srcCurrency: params.srcCurrency?.toLowerCase(),
           dstCurrency: params.dstCurrency?.toLowerCase(),
+          strategyId: params.strategyId,
           details: params.details,
+          includeTrades: params.includeTrades,
           fromId: params.fromId,
           order: params.order,
           page: params.page,
@@ -286,6 +301,32 @@ export class OrdersResource extends Resource {
   ): Promise<ReplaceOrderResponse | ReplaceOcoOrderResponse> {
     return this.request(
       { method: 'POST', path: '/market/orders/replace', body: buildReplaceBody(params) },
+      options,
+    );
+  }
+
+  /**
+   * Replaces the take profit / stop loss of an open spot `limit` order
+   * (`POST /market/orders/edit-exit-orders`). Send the complete new TP/SL, or `[]` to remove it.
+   * Rate limit: 300 per 10 min. API keys need the `TRADE` permission.
+   *
+   * Fails with `OrderNotFound`, `OrderNotEditable` (e.g. the order is closed),
+   * `ExitOrderNotSupported`, `PriceConditionFailed`, or `FeatureUnavailable` when the
+   * (experimental) feature is not enabled for the user.
+   *
+   * @example
+   * await client.orders.editExitOrders({ id: 25, exitOrders: [{ price: '55000' }] }); // only a take profit
+   * await client.orders.editExitOrders({ id: 25, exitOrders: [] }); // remove
+   */
+  editExitOrders(params: EditExitOrdersParams, options?: RequestOptions): Promise<OrderResponse> {
+    assertPositiveInteger(params.id, 'id');
+    return this.request(
+      {
+        method: 'POST',
+        path: '/market/orders/edit-exit-orders',
+        body: { id: params.id, exitOrders: buildExitOrders(params.exitOrders) },
+        idempotent: true,
+      },
       options,
     );
   }
@@ -379,7 +420,8 @@ export class OrdersResource extends Resource {
   /**
    * Places several orders in one request (`POST /market/orders/batch-add`). Each order is
    * validated independently; check every entry of `results`. Counts toward the shared
-   * 300-orders-per-10-minutes limit.
+   * 300-orders-per-10-minutes limit. `exitOrders` (TP/SL) are not documented for batches and are
+   * rejected locally.
    *
    * Not part of the OpenAPI reference; the API-key guide lists it under the `TRADE` permission.
    *
@@ -391,8 +433,13 @@ export class OrdersResource extends Resource {
     options?: RequestOptions,
   ): Promise<BatchCreateOrdersResponse> {
     ensure(arrayLength(orders) > 0, 'orders', 'must be a non-empty array');
-    const data = orders.map((order) => {
+    const data = orders.map((order, i) => {
       const body = buildSpotOrderBody(order);
+      ensure(
+        body.exitOrders === undefined,
+        `orders[${i}].exitOrders`,
+        'are not supported in batch orders',
+      );
       delete body.pro; // Pro mode applies to the whole batch, not to single orders.
       return body;
     });

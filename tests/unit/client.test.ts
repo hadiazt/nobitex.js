@@ -118,7 +118,15 @@ describe('token lifecycle', () => {
     await expect(client.account.getProfile()).rejects.toBeInstanceOf(NobitexCredentialsError);
 
     const response = await client.auth.login(
-      { username: 'name@example.com', password: 'pw', remember: true, device: 'AlRyansW' },
+      {
+        username: 'name@example.com',
+        password: 'pw',
+        captcha: 'answer',
+        captchaType: 'django-captcha',
+        captchaKey: 'captcha-key',
+        remember: true,
+        device: 'AlRyansW',
+      },
       { totp: '123456' },
     );
     expect(response.key).toBe(login.key);
@@ -128,7 +136,9 @@ describe('token lifecycle', () => {
     expect(loginRequest.body).toEqual({
       username: 'name@example.com',
       password: 'pw',
-      captcha: 'api',
+      captcha: 'answer',
+      captchaType: 'django-captcha',
+      key: 'captcha-key',
       remember: 'yes',
       device: 'AlRyansW',
     });
@@ -144,11 +154,13 @@ describe('token lifecycle', () => {
 
   it('login({ useToken: false }) leaves the client unchanged', async () => {
     const { client, last } = createTestClient({}, () => jsonResponse(login));
-    await client.auth.login({ username: 'u@x.io', password: 'p' }, { useToken: false });
+    await client.auth.login(
+      { username: 'u@x.io', password: 'p', captcha: 'answer' },
+      { useToken: false },
+    );
     expect(client.isAuthenticated).toBe(false);
-    expect(last().body).toMatchObject({ captcha: 'api' });
-    // `remember` only accepts "yes"; it is omitted otherwise.
-    expect(last().body).not.toHaveProperty('remember');
+    // Optional fields are omitted (`remember` only accepts "yes").
+    expect(last().body).toEqual({ username: 'u@x.io', password: 'p', captcha: 'answer' });
   });
 
   it('setToken() swaps credentials', async () => {

@@ -12,6 +12,8 @@ export {
   DEFAULT_TIMEOUT_MS,
   DEFAULT_USER_AGENT,
   OHLC_RESOLUTIONS,
+  ORDER_BOOK_DEPTHS,
+  ORDER_BOOK_INTERVALS_MS,
   TAG_REQUIRED_NETWORKS,
   WEBSOCKET_URL,
   WEBSOCKET_URLS,
@@ -67,6 +69,7 @@ export type { SystemResource } from './resources/system.js';
 export type { AccountResource } from './resources/account.js';
 export type { WalletsResource } from './resources/wallets.js';
 export type { DepositAddressesResource } from './resources/deposit-addresses.js';
+export type { InternalTransfersResource } from './resources/internal-transfers.js';
 export type { OrdersResource } from './resources/orders.js';
 export type { MarginResource } from './resources/margin.js';
 export type { RialWithdrawalsResource, WithdrawalsResource } from './resources/withdrawals.js';

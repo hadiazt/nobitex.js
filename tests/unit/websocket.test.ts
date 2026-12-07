@@ -75,6 +75,12 @@ function wrap(delta?: boolean) {
 describe('channels', () => {
   it('builds documented channel names', () => {
     expect(channels.orderBook('btcirt')).toBe('public:orderbook-BTCIRT');
+    expect(channels.orderBookDepth('btcirt', { depth: 5, intervalMs: 100 })).toBe(
+      'public:orderbook-BTCIRT-5-100ms',
+    );
+    expect(channels.orderBookDepth('USDTIRT', { depth: 24, intervalMs: 1000 })).toBe(
+      'public:orderbook-USDTIRT-24-1000ms',
+    );
     expect(channels.candle('BTCIRT', '15')).toBe('public:candle-BTCIRT-15');
     expect(channels.trades('ethusdt')).toBe('public:trades-ETHUSDT');
     expect(channels.marketStats('BTCIRT')).toBe('public:market-stats-BTCIRT');
@@ -85,6 +91,15 @@ describe('channels', () => {
 
   it('validates inputs', () => {
     expect(() => channels.orderBook('BTC IRT')).toThrow(NobitexValidationError);
+    expect(() => channels.orderBookDepth('BTC IRT', { depth: 5, intervalMs: 100 })).toThrow(
+      NobitexValidationError,
+    );
+    expect(() => channels.orderBookDepth('BTCIRT', { depth: 10 as 5, intervalMs: 100 })).toThrow(
+      /depth/,
+    );
+    expect(() => channels.orderBookDepth('BTCIRT', { depth: 5, intervalMs: 500 as 100 })).toThrow(
+      /intervalMs/,
+    );
     expect(() => channels.candle('BTCIRT', '2' as '1')).toThrow(NobitexValidationError);
     expect(() => channels.privateTrades('')).toThrow(NobitexValidationError);
   });
@@ -113,6 +128,57 @@ describe('NobitexWebSocket', () => {
     expect(sub.options).toEqual({});
     sub.emit('publication', { data: 'not-json' });
     expect(handler).toHaveBeenCalledWith('not-json');
+  });
+
+  it('uses delta on every channel but the 100 ms order books, unless set explicitly', () => {
+    const fast = channels.orderBookDepth('BTCIRT', { depth: 5, intervalMs: 100 });
+    const slow = channels.orderBookDepth('BTCIRT', { depth: 5, intervalMs: 1000 });
+    const optionsFor = (channel: string, delta?: boolean) => {
+      const { fake, ws } = wrap(delta);
+      ws.subscribe(channel, vi.fn());
+      return fake.subs.get(channel)!.options;
+    };
+    expect(optionsFor(fast)).toEqual({});
+    expect(optionsFor(slow)).toEqual({ delta: 'fossil' });
+    expect(optionsFor(fast, true)).toEqual({ delta: 'fossil' });
+    expect(optionsFor(slow, false)).toEqual({});
+  });
+
+  it('drops late snapshots on 100 ms order books', () => {
+    const { fake, ws } = wrap();
+    const channel = channels.orderBookDepth('ETHUSDT', { depth: 24, intervalMs: 100 });
+    const updates: number[] = [];
+    const off = ws.subscribe(channel, (book) => updates.push(book.lastUpdate));
+    const sub = fake.subs.get(channel)!;
+    const publish = (offset: number | undefined, lastUpdate: number) =>
+      sub.emit('publication', { data: { ...orderBookEvent, lastUpdate }, offset });
+
+    // Observed on production: …327, 329, 328, 330.
+    publish(327, 1);
+    publish(329, 3);
+    publish(328, 2);
+    publish(330, 4);
+    publish(undefined, 5);
+    expect(updates).toEqual([1, 3, 4, 5]);
+
+    // Offsets may restart after a resubscription.
+    sub.emit('subscribed', {});
+    publish(1, 6);
+    expect(updates.at(-1)).toBe(6);
+
+    off();
+    expect(sub.listenerCount('subscribed')).toBe(0);
+    expect(sub.listenerCount('publication')).toBe(0);
+  });
+
+  it('does not filter other channels by offset', () => {
+    const { fake, ws } = wrap();
+    const handler = vi.fn();
+    ws.subscribe(channels.trades('BTCIRT'), handler);
+    const sub = fake.subs.get('public:trades-BTCIRT')!;
+    sub.emit('publication', { data: {}, offset: 2 });
+    sub.emit('publication', { data: {}, offset: 1 });
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
   it('shares one subscription between handlers and cleans up after the last one', () => {

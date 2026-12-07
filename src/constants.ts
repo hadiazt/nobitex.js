@@ -54,11 +54,12 @@ export const TAG_REQUIRED_NETWORKS = ['BNB', 'EOS', 'PMN', 'XLM', 'XRP'] as cons
  * Permissions that can be granted to an API key:
  * - `READ`: account, orders, wallets, withdrawals and portfolio data.
  * - `TRADE`: spot and margin orders and positions.
- * - `WITHDRAW`: crypto and rial withdrawals, emergency cancel.
- * - `DEPOSIT`: deposit addresses and public ids.
+ * - `WITHDRAW`: crypto and rial withdrawals, sending internal transfers, emergency cancel.
+ * - `DEPOSIT`: deposit addresses, public ids, receiving internal transfers.
  * - `ADDRESS_BOOK`: address-book entries and whitelist mode.
  * - `OTP`: one-time code requests (address book, anti-phishing).
  * - `VIP_CREDIT`: VIP credit lending/repayment.
+ * - `WALLET_TRANSFER`: transfers between the user's own spot and margin wallets.
  */
 export const API_KEY_PERMISSIONS = [
   'READ',
@@ -68,7 +69,14 @@ export const API_KEY_PERMISSIONS = [
   'ADDRESS_BOOK',
   'OTP',
   'VIP_CREDIT',
+  'WALLET_TRANSFER',
 ] as const;
+
+/** Depths (price levels per side) of the order-book depth WebSocket channels. */
+export const ORDER_BOOK_DEPTHS = [5, 24] as const;
+
+/** Update intervals in milliseconds of the order-book depth WebSocket channels. */
+export const ORDER_BOOK_INTERVALS_MS = [100, 1000] as const;
 
 /** Number of days for which minute candles (`1`, `5`, `15`, `30`) are available. */
 export const OHLC_MINUTE_CANDLE_RETENTION_DAYS = 7;

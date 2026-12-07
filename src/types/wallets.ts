@@ -38,6 +38,16 @@ export interface Wallet {
   depositInfo?: Record<string, DepositAddress>;
 }
 
+/** Parameters for `POST /users/wallets/list`. */
+export interface ListWalletsParams {
+  /** Wallet kind (default `spot`). */
+  type?: WalletListType;
+  /**
+   * Pass `false` to leave out `depositAddress`, `depositTag` and `depositInfo` (default `true`).
+   */
+  includeDepositAddresses?: boolean;
+}
+
 /** `POST /users/wallets/list` */
 export interface WalletsResponse extends OkResponse {
   wallets: Wallet[];
@@ -188,6 +198,20 @@ export interface TransferParams {
 export interface TransferResponse extends OkResponse {
   srcWallet: Wallet;
   dstWallet: Wallet;
+}
+
+/** Parameters for `POST /wallets/bulk-transfer` (spot ⇄ margin). */
+export interface BulkTransferParams {
+  src: WalletType;
+  dst: WalletType;
+  /** 1–20 transfers, at most one per currency. */
+  transfers: readonly { currency: Currency; amount: MonetaryInput }[];
+}
+
+/** `POST /wallets/bulk-transfer` */
+export interface BulkTransferResponse extends OkResponse {
+  /** Wallets after each transfer. */
+  result: { srcWallet: Wallet; dstWallet: Wallet; amount: Monetary }[];
 }
 
 /** One of the user's deposit addresses (multiple-deposit-address APIs). */

@@ -9,7 +9,7 @@ import type {
   PaginationParams,
   QuoteCurrency,
 } from './common.js';
-import type { OcoParams, Order, OrderExecutionParams } from './orders.js';
+import type { AttachedExitOrders, OcoParams, Order, OrderExecutionParams } from './orders.js';
 
 /** Margin settings of one market. */
 export interface MarginMarket {
@@ -99,7 +99,8 @@ export interface MarginOrderBase {
 
 /** Parameters for `POST /margin/orders/add` (regular order). */
 export type MarginOrderParams = MarginOrderBase &
-  OrderExecutionParams & {
+  OrderExecutionParams &
+  AttachedExitOrders & {
     /** Client-side id (≤ 32 characters: letters, digits and `-`). Not available for OCO orders. */
     clientOrderId?: string;
   };

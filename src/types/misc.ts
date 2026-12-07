@@ -209,8 +209,15 @@ export interface LoginParams {
   password: string;
   /** Issue a long-lived token (`remember=yes`). */
   remember?: boolean;
-  /** Use `api` (default) — requires an Iranian IP and 2FA enabled on the account. */
-  captcha?: string;
+  /**
+   * Answer of a solved captcha, or the challenge token of the captcha service. The captcha-less
+   * values `api`, `app` and `ip` are no longer accepted by Nobitex.
+   */
+  captcha: string;
+  /** Captcha type, one of the types Nobitex allows for the user's country, e.g. `arcaptcha`. */
+  captchaType?: string;
+  /** Captcha key; required together with the answer of a `django-captcha`. */
+  captchaKey?: string;
   /**
    * Device id returned by a previous login. Re-sending it avoids the one-hour withdrawal lock
    * that is applied to new devices.
@@ -261,7 +268,7 @@ export interface ApiKey {
 export interface CreateApiKeyParams {
   name: string;
   description?: string;
-  /** One or more of `READ`, `TRADE`, `WITHDRAW`, `DEPOSIT`, `ADDRESS_BOOK`, `OTP`, `VIP_CREDIT`. */
+  /** One or more of `READ`, `TRADE`, `WITHDRAW`, `DEPOSIT`, `ADDRESS_BOOK`, `OTP`, `VIP_CREDIT`, `WALLET_TRANSFER`. */
   permissions: readonly ApiKeyPermission[];
   /** Up to 15 allowed IPv4/IPv6 addresses (strongly recommended for `WITHDRAW`). */
   ipAddressesWhitelist?: readonly string[];

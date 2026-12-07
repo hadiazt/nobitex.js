@@ -2,10 +2,14 @@ import type { Monetary, OrderSide } from '../types/common.js';
 import type { MarketStats, OrderBookLevel } from '../types/market.js';
 import type { OrderStatus, TradeType } from '../types/orders.js';
 
-/** `public:orderbook-{SYMBOL}` message. */
+/**
+ * `public:orderbook-{SYMBOL}` and `public:orderbook-{SYMBOL}-{DEPTH}-{INTERVAL}ms` message: a full
+ * snapshot, so replace both local sides with it.
+ */
 export interface OrderBookEvent {
   asks: OrderBookLevel[];
   bids: OrderBookLevel[];
+  /** Empty string when no last trade price is available. */
   lastTradePrice: Monetary;
   /** Unix time in milliseconds. */
   lastUpdate: number;

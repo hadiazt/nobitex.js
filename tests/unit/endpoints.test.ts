@@ -5,7 +5,7 @@ import { createTestClient, jsonResponse, queryOf } from '../helpers/mock-fetch.j
 interface EndpointCase {
   name: string;
   call: (client: NobitexClient) => Promise<unknown>;
-  method: 'GET' | 'POST' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   query?: Record<string, string>;
   body?: unknown;
@@ -97,6 +97,12 @@ const cases: EndpointCase[] = [
     path: '/users/limitations',
   },
   {
+    name: 'account.getRestrictions',
+    call: (c) => c.account.getRestrictions(),
+    method: 'GET',
+    path: '/users/restrictions',
+  },
+  {
     name: 'account.addCard',
     call: (c) => c.account.addCard({ number: '5041721011111111', bank: 'رسالت' }),
     method: 'POST',
@@ -171,6 +177,35 @@ const cases: EndpointCase[] = [
     method: 'POST',
     path: '/users/wallets/list',
     body: { type: 'credit' },
+  },
+  {
+    name: 'wallets.list (without deposit addresses)',
+    call: (c) => c.wallets.list({ includeDepositAddresses: false }),
+    method: 'POST',
+    path: '/users/wallets/list',
+    body: { includeDepositAddresses: false },
+  },
+  {
+    name: 'wallets.bulkTransfer',
+    call: (c) =>
+      c.wallets.bulkTransfer({
+        src: 'spot',
+        dst: 'margin',
+        transfers: [
+          { currency: 'USDT', amount: 10.4 },
+          { currency: 'rls', amount: '1234' },
+        ],
+      }),
+    method: 'POST',
+    path: '/wallets/bulk-transfer',
+    body: {
+      srcType: 'spot',
+      dstType: 'margin',
+      transfers: [
+        { currency: 'usdt', amount: '10.4' },
+        { currency: 'rls', amount: '1234' },
+      ],
+    },
   },
   {
     name: 'wallets.list (default type)',
@@ -322,6 +357,81 @@ const cases: EndpointCase[] = [
     method: 'POST',
     path: '/users/wallets/deposit/address/update',
     body: { address_id: 101, title: null },
+  },
+
+  // --- Internal transfers ---------------------------------------------------------------------
+  {
+    name: 'internalTransfers.getCurrencies',
+    call: (c) => c.internalTransfers.getCurrencies(),
+    method: 'POST',
+    path: '/users/wallets/internal-transfer-options',
+  },
+  {
+    name: 'internalTransfers.updateSettings',
+    call: (c) => c.internalTransfers.updateSettings({ showFullName: false }),
+    method: 'POST',
+    path: '/users/wallets/internal-transfer-settings',
+    body: { show_full_name: false },
+  },
+  {
+    name: 'internalTransfers.resolveTarget',
+    call: (c) => c.internalTransfers.resolveTarget('0123456789'),
+    method: 'POST',
+    path: '/v2/users/wallets/internal-transfer/resolve-target',
+    body: { target_query: '0123456789' },
+  },
+  {
+    name: 'internalTransfers.create',
+    call: (c) =>
+      c.internalTransfers.create({
+        currency: 'BTC',
+        amount: 0.01,
+        target: '0123456789',
+        description: 'invoice 42',
+      }),
+    method: 'POST',
+    path: '/v2/users/wallets/internal-transfer/request',
+    body: {
+      currency: 'btc',
+      amount: '0.01',
+      target_query: '0123456789',
+      description: 'invoice 42',
+    },
+  },
+  {
+    name: 'internalTransfers.create (no description)',
+    call: (c) =>
+      c.internalTransfers.create({ currency: 'btc', amount: '0.01', target: '0123456789' }),
+    method: 'POST',
+    path: '/v2/users/wallets/internal-transfer/request',
+    body: { currency: 'btc', amount: '0.01', target_query: '0123456789' },
+  },
+  {
+    name: 'internalTransfers.confirm',
+    call: (c) => c.internalTransfers.confirm('a1b2c3d4', { totp: '123456' }),
+    method: 'POST',
+    path: '/v2/users/wallets/internal-transfer/confirm',
+    body: { tracking_id: 'a1b2c3d4' },
+    totp: '123456',
+  },
+  {
+    name: 'internalTransfers.cancel',
+    call: (c) => c.internalTransfers.cancel('a1b2c3d4'),
+    method: 'PUT',
+    path: '/v2/users/wallets/internal-transfer/cancel',
+    body: { tracking_id: 'a1b2c3d4' },
+  },
+  {
+    name: 'internalTransfers.getWithdrawal',
+    call: (c) => c.internalTransfers.getWithdrawal('a1b2c3d4'),
+    method: 'GET',
+    path: '/v2/users/wallets/internal-transfer/withdraws/a1b2c3d4',
+  },
+  {
+    name: 'internalTransfers.getDeposit',
+    call: (c) => c.internalTransfers.getDeposit('a1b2c3d4'),
+    method: 'GET',
+    path: '/v2/users/wallets/internal-transfer/deposits/a1b2c3d4',
   },
 
   // --- Spot orders --------------------------------------------------------------------------
@@ -532,7 +642,7 @@ const cases: EndpointCase[] = [
     },
   },
   {
-    name: 'orders.replace (by client id, OCO, exit order)',
+    name: 'orders.replace (by client id, OCO)',
     call: (c) =>
       c.orders.replace({
         cancelClientOrderId: 'btc-buy-v1',
@@ -544,7 +654,6 @@ const cases: EndpointCase[] = [
         price: '51000',
         stopPrice: '49000',
         stopLimitPrice: '48900',
-        exitOrders: [{ stopPrice: '48000' }],
       }),
     method: 'POST',
     path: '/market/orders/replace',
@@ -558,8 +667,122 @@ const cases: EndpointCase[] = [
       price: '51000',
       stopPrice: '49000',
       stopLimitPrice: '48900',
-      exitOrders: [{ stopPrice: '48000' }],
     },
+  },
+  {
+    name: 'orders.replace (stop loss only)',
+    call: (c) =>
+      c.orders.replace({
+        cancelOrderId: 7,
+        type: 'buy',
+        srcCurrency: 'btc',
+        dstCurrency: 'usdt',
+        amount: '0.006',
+        price: '50100',
+        exitOrders: [{ stopPrice: '48000', stopLimitPrice: '47900' }],
+      }),
+    method: 'POST',
+    path: '/market/orders/replace',
+    body: {
+      cancelOrderId: 7,
+      type: 'buy',
+      srcCurrency: 'btc',
+      dstCurrency: 'usdt',
+      amount: '0.006',
+      execution: 'limit',
+      price: '50100',
+      exitOrders: [{ stopPrice: '48000', stopLimitPrice: '47900' }],
+    },
+  },
+  {
+    name: 'orders.create (take profit and stop loss)',
+    call: (c) =>
+      c.orders.create({
+        type: 'sell',
+        execution: 'limit',
+        srcCurrency: 'btc',
+        dstCurrency: 'usdt',
+        amount: '0.01',
+        price: '49000',
+        clientOrderId: 'sell-order-1',
+        exitOrders: [
+          {
+            price: 48000,
+            stopPrice: '49500',
+            stopLimitPrice: '49600',
+            clientOrderId: 'buy-exit-order-1',
+          },
+        ],
+      }),
+    method: 'POST',
+    path: '/market/orders/add',
+    body: {
+      type: 'sell',
+      srcCurrency: 'btc',
+      dstCurrency: 'usdt',
+      amount: '0.01',
+      execution: 'limit',
+      price: '49000',
+      clientOrderId: 'sell-order-1',
+      exitOrders: [
+        {
+          price: '48000',
+          stopPrice: '49500',
+          stopLimitPrice: '49600',
+          clientOrderId: 'buy-exit-order-1',
+        },
+      ],
+    },
+  },
+  {
+    name: 'orders.create (empty exitOrders is omitted)',
+    call: (c) =>
+      c.orders.create({
+        type: 'buy',
+        srcCurrency: 'btc',
+        dstCurrency: 'usdt',
+        amount: '1',
+        price: '2',
+        exitOrders: [],
+      }),
+    method: 'POST',
+    path: '/market/orders/add',
+    body: {
+      type: 'buy',
+      srcCurrency: 'btc',
+      dstCurrency: 'usdt',
+      amount: '1',
+      execution: 'limit',
+      price: '2',
+    },
+  },
+  {
+    name: 'orders.editExitOrders',
+    call: (c) => c.orders.editExitOrders({ id: 25, exitOrders: [{ price: '48000' }] }),
+    method: 'POST',
+    path: '/market/orders/edit-exit-orders',
+    body: { id: 25, exitOrders: [{ price: '48000' }] },
+  },
+  {
+    name: 'orders.editExitOrders (remove)',
+    call: (c) => c.orders.editExitOrders({ id: 25, exitOrders: [] }),
+    method: 'POST',
+    path: '/market/orders/edit-exit-orders',
+    body: { id: 25, exitOrders: [] },
+  },
+  {
+    name: 'orders.list (with trades)',
+    call: (c) => c.orders.list({ details: 2, includeTrades: true, pageSize: 50 }),
+    method: 'GET',
+    path: '/market/orders/list',
+    query: { details: '2', includeTrades: 'true', pageSize: '50' },
+  },
+  {
+    name: 'orders.list (TP/SL strategy)',
+    call: (c) => c.orders.list({ status: 'all', strategyId: 42 }),
+    method: 'GET',
+    path: '/market/orders/list',
+    query: { status: 'all', strategyId: '42' },
   },
   {
     name: 'orders.replace (both identifiers, market)',
@@ -732,6 +955,55 @@ const cases: EndpointCase[] = [
       execution: 'market',
       clientOrderId: 'm-1',
     },
+  },
+  {
+    name: 'margin.createOrder (take profit and stop loss)',
+    call: (c) =>
+      c.margin.createOrder({
+        srcCurrency: 'btc',
+        dstCurrency: 'usdt',
+        leverage: 2,
+        amount: '0.01',
+        price: '49000',
+        exitOrders: [
+          {
+            price: '48000',
+            stopPrice: '49500',
+            stopLimitPrice: '49600',
+            clientOrderId: 'exit-order-1',
+          },
+        ],
+      }),
+    method: 'POST',
+    path: '/margin/orders/add',
+    body: {
+      srcCurrency: 'btc',
+      dstCurrency: 'usdt',
+      type: 'sell',
+      leverage: '2',
+      amount: '0.01',
+      execution: 'limit',
+      price: '49000',
+      exitOrders: [
+        {
+          price: '48000',
+          stopPrice: '49500',
+          stopLimitPrice: '49600',
+          clientOrderId: 'exit-order-1',
+        },
+      ],
+    },
+  },
+  {
+    name: 'margin.editExitOrders',
+    call: (c) =>
+      c.margin.editExitOrders({
+        id: 25,
+        exitOrders: [{ stopPrice: '49500', stopLimitPrice: '49600' }],
+      }),
+    method: 'POST',
+    path: '/margin/orders/edit-exit-orders',
+    body: { id: 25, exitOrders: [{ stopPrice: '49500', stopLimitPrice: '49600' }] },
   },
   {
     name: 'margin.createOrder (oco, buy)',
@@ -1175,6 +1447,7 @@ describe('endpoint mapping', () => {
       'account',
       'wallets',
       'depositAddresses',
+      'internalTransfers',
       'orders',
       'margin',
       'withdrawals',
